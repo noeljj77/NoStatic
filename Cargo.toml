@@ -1,0 +1,13 @@
+[package]
+name = "nostatic"
+version = "0.1.0"
+edition = "2024"
+description = "A full-screen music visualiser for Windows where the lyrics are the show"
+repository = "https://github.com/noeljj77/NoStatic"
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[profile.dev.package."*"]
+opt-level = 2
