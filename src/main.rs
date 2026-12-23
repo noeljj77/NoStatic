@@ -9,6 +9,8 @@ const HELP: &str = "\
 NoStatic, a full-screen music visualiser
 
   --gpu integrated|dedicated  Which graphics card to use
+  --lyrics FOLDER             Where your .lrc files are (normally Music\\NoStatic)
+  --offline                   Never look for lyrics online
   --demo [FOLDER]             Save frames of a generated track, without a window
   --measure SECONDS           Run for a while, print timings, then quit
   --uncapped                  Draw as fast as possible, for measuring
@@ -19,6 +21,8 @@ fn main() -> Result<(), Error> {
         gpu: Preference::Integrated,
         measure: None,
         uncapped: false,
+        lyrics_folder: dirs::audio_dir().map(|music| music.join("NoStatic")),
+        offline: false,
     };
     let mut demo_folder = None;
     let mut args = std::env::args().skip(1).peekable();
@@ -40,6 +44,11 @@ fn main() -> Result<(), Error> {
                 let seconds = seconds.ok_or("--measure needs a number of seconds")?;
                 options.measure = Some(Duration::from_secs(seconds));
             }
+            "--lyrics" => {
+                let folder = args.next().ok_or("--lyrics needs a folder")?;
+                options.lyrics_folder = Some(folder.into());
+            }
+            "--offline" => options.offline = true,
             "--uncapped" => options.uncapped = true,
             "--help" | "-h" => {
                 print!("{HELP}");

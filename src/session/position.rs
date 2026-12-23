@@ -114,6 +114,11 @@ impl Tracker {
         self.tapped = true;
     }
 
+    /// True when the position came from a tap.
+    pub fn tapped(&self) -> bool {
+        self.tapped
+    }
+
     /// True when only a tap can give the position.
     pub fn needs_tap(&self) -> bool {
         self.anchor.is_none()

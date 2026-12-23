@@ -4,16 +4,22 @@ use std::path::Path;
 
 use crate::audio::analysis::Analyser;
 use crate::audio::{AudioFrame, synth};
+use crate::lyrics::lrc;
 use crate::render::gpu::{self, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
 use crate::render::quads::QuadRenderer;
+use crate::render::text::TextRenderer;
 use crate::scenes::SceneInput;
 use crate::scenes::debug::{self, DebugScene};
+use crate::scenes::plain::{self, PlainScene};
+use crate::ui;
 
 const RATE: u32 = 48_000;
 const FPS: usize = 60;
-/// Quiet intro, first full bar, mid song, last bar, just after the end, silence.
-const SAVE_AT: [f32; 6] = [4.0, 8.62, 15.0, 21.3, 21.8, 23.8];
+/// Original words, in every language the app must handle.
+const LYRICS: &str = include_str!("../tests/demo.lrc");
+/// Once in every line, and once in the gap after the last.
+const SAVE_AT: [f32; 8] = [2.0, 5.0, 8.62, 11.0, 14.0, 17.0, 21.3, 23.8];
 
 pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
     const SIZE: [u32; 2] = [1920, 1080];
@@ -21,7 +27,10 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
     let gpu = Gpu::open(gpu::instance(), None, preference)?;
     let target = Offscreen::new(&gpu.device, SIZE[0], SIZE[1]);
     let mut renderer = QuadRenderer::new(&gpu.device, offscreen::FORMAT);
+    let mut text = TextRenderer::new(&gpu.device, offscreen::FORMAT);
     let mut scene = DebugScene::default();
+    let mut plain = PlainScene::default();
+    let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
     let mut analyser = Analyser::new(RATE);
     let mut audio = AudioFrame::default();
     let notes = ["DEMO TRACK".to_string(), gpu.name()];
@@ -31,14 +40,30 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
         audio.onset = false;
         analyser.push(samples, |frame| audio = audio.then(frame));
         let time = (index + 1) as f32 / FPS as f32;
-        let quads = scene.draw(&SceneInput { time, audio }, SIZE.map(|s| s as f32), &notes);
+        let size = SIZE.map(|side| side as f32);
+        let current = lyrics.at(time as f64);
+        let input = SceneInput {
+            time,
+            audio,
+            line: current.map(|(index, _)| &*lyrics.lines[index].text),
+            progress: current.map_or(0.0, |(_, progress)| progress),
+            next: None,
+        };
+        let quads = scene.draw(&input, size, &notes);
+        let mut texts = plain.draw(&input, size).to_vec();
+        texts.push(ui::line("Paper Boats\nNoStatic Demo", 1.0, size));
         if save_at.next_if(|at| time >= **at).is_some() {
-            let size = SIZE.map(|s| s as f32);
             let (device, queue) = (&gpu.device, &gpu.queue);
+            let save = |name: &str| {
+                let path = folder.join(format!("{name}-{time:05.2}s.png"));
+                println!("Saved {}", path.display());
+                target.save(&gpu, &path)
+            };
             renderer.draw(device, queue, &target.view, size, debug::BACKGROUND, quads);
-            let path = folder.join(format!("{time:05.2}s.png"));
-            target.save(&gpu, &path)?;
-            println!("Saved {}", path.display());
+            save("debug")?;
+            renderer.draw(device, queue, &target.view, size, plain::BACKGROUND, &[]);
+            text.draw(device, queue, &target.view, size, &texts);
+            save("plain")?;
         }
     }
     Ok(())

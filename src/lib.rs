@@ -5,7 +5,10 @@ pub mod app;
 pub mod audio;
 pub mod demo;
 pub mod lyrics;
+#[cfg(windows)]
+pub mod player;
 pub mod render;
 pub mod scenes;
 pub mod session;
 pub mod stats;
+pub mod ui;

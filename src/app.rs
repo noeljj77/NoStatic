@@ -1,5 +1,6 @@
 //! The window and the frame loop.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,23 +11,35 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::audio::AudioFrame;
 use crate::audio::capture::Capture;
+use crate::lyrics::finder::{Places, Status};
+use crate::lyrics::lrclib::Lrclib;
+use crate::lyrics::source::Source;
+use crate::player::{Event, Player};
 use crate::render::gpu::{Error, Preference};
 use crate::render::quads::QuadRenderer;
 use crate::render::screen::{Acquired, Screen};
+use crate::render::text::TextRenderer;
 use crate::scenes::SceneInput;
 use crate::scenes::debug::{self, DebugScene};
+use crate::scenes::plain::{self, PlainScene};
 use crate::stats::Stats;
+use crate::ui::{self, Notice};
 
 const HIDE_POINTER_AFTER: Duration = Duration::from_secs(2);
 /// How long to wait before trying again when Windows has no frame to give.
 const RETRY: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     pub gpu: Preference,
     /// Run for this long, print measurements, then quit.
     pub measure: Option<Duration>,
+    /// Where the user keeps `.lrc` files.
+    pub lyrics_folder: Option<PathBuf>,
+    /// Never look for lyrics online.
+    pub offline: bool,
     /// Draw as fast as possible instead of matching the monitor.
     pub uncapped: bool,
 }
@@ -56,7 +69,7 @@ impl ApplicationHandler for App {
         if self.view.is_some() {
             return;
         }
-        match View::open(event_loop, self.options) {
+        match View::open(event_loop, self.options.clone()) {
             Ok(view) => self.view = Some(view),
             Err(error) => {
                 self.failure = Some(error);
@@ -118,10 +131,15 @@ struct View {
     options: Options,
     window: Arc<Window>,
     screen: Screen,
-    renderer: QuadRenderer,
-    scene: DebugScene,
+    quads: QuadRenderer,
+    text: TextRenderer,
+    plain: PlainScene,
+    debug: DebugScene,
+    show_debug: bool,
+    notice: Notice,
+    player: Player,
     capture: Capture,
-    input: SceneInput,
+    audio: AudioFrame,
     /// When the newest sound on screen was played.
     heard_at: Option<Instant>,
     pointer: Pointer,
@@ -146,14 +164,28 @@ impl View {
             options.gpu,
             options.uncapped,
         )?;
-        let renderer = QuadRenderer::new(&screen.gpu.device, screen.format());
+        let quads = QuadRenderer::new(&screen.gpu.device, screen.format());
+        let text = TextRenderer::new(&screen.gpu.device, screen.format());
+        let data = dirs::data_local_dir().map(|folder| folder.join("NoStatic"));
+        let online = (!options.offline).then(|| Box::new(Lrclib::default()) as Box<dyn Source>);
+        let places = Places {
+            folder: options.lyrics_folder.clone(),
+            cache: data.as_ref().map(|data| data.join("lyrics")),
+            online,
+        };
+        let player = Player::start(places, data.map(|data| data.join("timing.json")))?;
         let mut view = Self {
             options,
             screen,
-            renderer,
-            scene: DebugScene::default(),
+            quads,
+            text,
+            plain: PlainScene::default(),
+            debug: DebugScene::default(),
+            show_debug: false,
+            notice: Notice::default(),
+            player,
             capture: Capture::start()?,
-            input: SceneInput::default(),
+            audio: AudioFrame::default(),
             heard_at: None,
             pointer: Pointer::new(),
             pace: Pace::Running,
@@ -191,7 +223,40 @@ impl View {
             Key::Character("f" | "F") => self
                 .window
                 .set_fullscreen((!full_screen).then_some(Fullscreen::Borderless(None))),
+            Key::Character("d" | "D") => self.show_debug = !self.show_debug,
+            Key::Character("[") => self.nudge(true),
+            Key::Character("]") => self.nudge(false),
+            Key::Named(NamedKey::Space) => self.player.tap(),
             _ => {}
+        }
+    }
+
+    fn time(&self) -> f32 {
+        self.started.elapsed().as_secs_f32()
+    }
+
+    fn nudge(&mut self, sooner: bool) {
+        let text = match self.player.nudge(sooner) {
+            None => return,
+            Some(0) => "Lyrics back to normal timing".to_string(),
+            Some(ms) if ms > 0 => format!("Lyrics {ms} ms earlier"),
+            Some(ms) => format!("Lyrics {} ms later", -ms),
+        };
+        self.notice.show(text, self.time());
+    }
+
+    fn follow_player(&mut self) {
+        for event in self.player.update() {
+            let text = match event {
+                Event::SongStarted(song) => format!("{}\n{}", song.title, song.artist),
+                Event::Lyrics(Status::Looking | Status::Found(_)) => continue,
+                Event::Lyrics(Status::PlainOnly) => "These lyrics have no timing".into(),
+                Event::Lyrics(Status::Instrumental) => "Instrumental".into(),
+                Event::Lyrics(Status::NotFound) => "No lyrics found".into(),
+                Event::Lyrics(Status::Unreachable) => "Can't look for lyrics right now".into(),
+                Event::Lyrics(Status::OfflineOnly) => "No lyrics on this PC".into(),
+            };
+            self.notice.show(text, self.time());
         }
     }
 
@@ -213,30 +278,51 @@ impl View {
         let working = Instant::now();
         self.pointer.update(&self.window);
 
-        self.input.audio.onset = false;
+        self.audio.onset = false;
         while let Some(update) = self.capture.next() {
-            self.input.audio = self.input.audio.then(update.frame);
+            self.audio = self.audio.then(update.frame);
             self.heard_at = Some(update.heard_at);
         }
-        self.input.time = self.started.elapsed().as_secs_f32();
+        self.follow_player();
 
+        let time = self.time();
+        let moment = self.player.moment();
+        let input = SceneInput {
+            time,
+            audio: self.audio,
+            line: moment.line,
+            progress: moment.progress,
+            next: moment.next,
+        };
         let size = self.screen.size().map(|side| side as f32);
-        let mut notes = self.stats.notes();
-        notes.push(self.screen.gpu.name());
-        if self.input.audio.silent {
-            notes.insert(0, "SILENT".into());
-        }
-        let quads = self.scene.draw(&self.input, size, &notes);
         let gpu = &self.screen.gpu;
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let target = frame.texture.create_view(&Default::default());
-        self.renderer.draw(
-            &gpu.device,
-            &gpu.queue,
-            &target,
-            size,
-            debug::BACKGROUND,
-            quads,
-        );
+        let mut texts = Vec::new();
+        if self.show_debug {
+            let mut notes = self.stats.notes();
+            notes.push(gpu.name());
+            if self.audio.silent {
+                notes.insert(0, "SILENT".into());
+            }
+            if let Some(position) = self.player.position() {
+                notes.insert(0, format!("POSITION {position:.1} S"));
+            }
+            let quads = self.debug.draw(&input, size, &notes);
+            self.quads
+                .draw(device, queue, &target, size, debug::BACKGROUND, quads);
+        } else {
+            self.quads
+                .draw(device, queue, &target, size, plain::BACKGROUND, &[]);
+            texts.extend_from_slice(self.plain.draw(&input, size));
+            if self.player.needs_tap() {
+                let hint = "Press space when the first line starts";
+                texts.push(ui::line(hint, 1.0, size));
+            } else {
+                texts.extend(self.notice.draw(time, size));
+            }
+        }
+        self.text.draw(device, queue, &target, size, &texts);
         let work = working.elapsed();
         gpu.queue.present(frame);
         self.stats.frame(work, self.heard_at.map(|at| at.elapsed()));
