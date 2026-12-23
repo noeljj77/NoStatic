@@ -1,7 +1,12 @@
 //! Timed lyrics: parsing, matching, finding and timing.
 
+pub mod choose;
+pub mod finder;
 pub mod lrc;
+pub mod lrclib;
 pub mod matching;
+pub mod source;
+pub mod store;
 
 /// Lines stay up at most this long, so words leave during a long gap.
 const LONGEST_LINE: f64 = 12.0;
