@@ -33,10 +33,12 @@ pub fn parse(text: &str) -> Option<Lyrics> {
             let shift = start - first;
             let words = words.iter().map(|word| Word {
                 start: word.start + shift,
+                end: word.end.map(|end| end + shift),
                 text: word.text.clone(),
             });
             Line {
                 start,
+                end: None,
                 text: text.clone(),
                 words: words.collect(),
             }
@@ -50,22 +52,10 @@ pub fn parse(text: &str) -> Option<Lyrics> {
         line.start = (line.start - offset).max(0.0);
         for word in &mut line.words {
             word.start = (word.start - offset).max(0.0);
+            word.end = word.end.map(|end| (end - offset).max(0.0));
         }
     }
-    lines.sort_by(|a, b| a.start.total_cmp(&b.start));
-    // Two lines at one moment are usually a line and its translation.
-    lines.dedup_by(|later, kept| {
-        let together = later.start == kept.start;
-        if together && !later.text.is_empty() {
-            if !kept.text.is_empty() {
-                kept.text.push('\n');
-            }
-            kept.text.push_str(&later.text);
-            kept.words.clear();
-        }
-        together
-    });
-    Some(Lyrics { lines })
+    Some(Lyrics::new(lines))
 }
 
 /// Reads `mm:ss`, `mm:ss.xx` or `mm:ss:xx`.
@@ -85,11 +75,12 @@ fn split_words(line: &str, line_start: f64) -> (String, Vec<Word>) {
     let mut words: Vec<Word> = Vec::new();
     let mut start = line_start;
     let mut timed = false;
-    let mut add = |piece: &str, start: f64| {
+    let mut add = |piece: &str, start: f64, end: Option<f64>| {
         text.push_str(piece);
         if !piece.trim().is_empty() {
             words.push(Word {
                 start,
+                end,
                 text: piece.trim().to_string(),
             });
         }
@@ -103,12 +94,12 @@ fn split_words(line: &str, line_start: f64) -> (String, Vec<Word>) {
             from = open + 1;
             continue;
         };
-        add(&rest[..open], start);
+        add(&rest[..open], start, Some(time));
         (start, timed) = (time, true);
         rest = &rest[close + 1..];
         from = 0;
     }
-    add(rest, start);
+    add(rest, start, None);
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (text, if timed { words } else { Vec::new() })
 }

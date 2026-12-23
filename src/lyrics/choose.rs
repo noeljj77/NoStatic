@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::matching::{Song, readings, same_artist, same_length, same_title};
 use super::source::{Failure, Record, Source};
-use super::{Lyrics, lrc};
+use super::{Lyrics, lrc, lyricsfile};
 
 /// Timed lyrics can't carry on this long after the song ends.
 const PAST_THE_END: f64 = 5.0;
@@ -101,7 +101,12 @@ fn choose(song: &Song, records: Vec<Record>) -> Answer {
 
 /// The timed lyrics in an entry, if they make sense for its length.
 pub fn synced(record: &Record) -> Option<Lyrics> {
-    let lyrics = lrc::parse(record.synced_lyrics.as_deref()?)?;
+    let words = record.lyricsfile.as_deref().and_then(lyricsfile::parse);
+    let lyrics = match (words, &record.synced_lyrics) {
+        (Some(words), _) => words,
+        (None, Some(lines)) => lrc::parse(lines)?,
+        (None, None) => return None,
+    };
     let last = lyrics.lines.last()?.start;
     let length = record.duration.unwrap_or(f64::INFINITY);
     (last <= length + PAST_THE_END).then_some(lyrics)

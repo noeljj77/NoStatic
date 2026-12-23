@@ -19,8 +19,9 @@ pub struct PlainScene {
 
 impl PlainScene {
     pub fn draw(&mut self, input: &SceneInput, size: [f32; 2]) -> &[Text] {
-        if self.line.as_deref() != input.line {
-            let line = input.line.map(str::to_string);
+        let line = input.line.map(|line| &*line.text);
+        if self.line.as_deref() != line {
+            let line = line.map(str::to_string);
             self.leaving = std::mem::replace(&mut self.line, line);
             self.changed_at = input.time;
         }
@@ -30,7 +31,7 @@ impl PlainScene {
         let shown = [
             (self.line.as_deref(), since / FADE_IN_SECONDS),
             (leaving.map(|l| &**l), 1.0 - since / FADE_OUT_SECONDS),
-            (input.next, 0.0),
+            (input.next.map(|line| &*line.text), 0.0),
         ];
         self.texts.clear();
         for (text, alpha) in shown {

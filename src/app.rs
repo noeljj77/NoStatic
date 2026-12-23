@@ -289,8 +289,8 @@ impl View {
         let input = SceneInput {
             time,
             audio: self.audio,
+            position: moment.position,
             line: moment.line,
-            progress: moment.progress,
             next: moment.next,
         };
         let size = self.screen.size().map(|side| side as f32);

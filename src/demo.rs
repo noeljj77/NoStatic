@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::audio::analysis::Analyser;
 use crate::audio::{AudioFrame, synth};
-use crate::lyrics::lrc;
+use crate::lyrics::{lrc, timing};
 use crate::render::gpu::{self, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
 use crate::render::quads::QuadRenderer;
@@ -31,6 +31,7 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
     let mut scene = DebugScene::default();
     let mut plain = PlainScene::default();
     let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
+    let script = timing::script(&lyrics);
     let mut analyser = Analyser::new(RATE);
     let mut audio = AudioFrame::default();
     let notes = ["DEMO TRACK".to_string(), gpu.name()];
@@ -41,13 +42,13 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
         analyser.push(samples, |frame| audio = audio.then(frame));
         let time = (index + 1) as f32 / FPS as f32;
         let size = SIZE.map(|side| side as f32);
-        let current = lyrics.at(time as f64);
+        let (line, next) = timing::at(&script, time as f64);
         let input = SceneInput {
             time,
             audio,
-            line: current.map(|(index, _)| &*lyrics.lines[index].text),
-            progress: current.map_or(0.0, |(_, progress)| progress),
-            next: None,
+            position: time as f64,
+            line,
+            next,
         };
         let quads = scene.draw(&input, size, &notes);
         let mut texts = plain.draw(&input, size).to_vec();

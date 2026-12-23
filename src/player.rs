@@ -3,16 +3,16 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::lyrics::finder::{Finder, Places, Status};
 use crate::lyrics::matching::{Song, same_length};
 use crate::lyrics::store::song_id;
+use crate::lyrics::timing::{self, Cue, Script};
 use crate::session::media::Media;
 use crate::session::position::Tracker;
 
-/// Lines come in slightly early, so they can be read as they are sung.
-const LEAD: f64 = 0.15;
 const NUDGE_MS: i32 = 50;
 
 /// Something the user may want to know.
@@ -25,9 +25,10 @@ pub enum Event {
 /// The lyrics at one moment.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Moment<'a> {
-    pub line: Option<&'a str>,
-    pub progress: f32,
-    pub next: Option<&'a str>,
+    /// Where the song is, moved by this song's nudge.
+    pub position: f64,
+    pub line: Option<&'a Arc<Cue>>,
+    pub next: Option<&'a Arc<Cue>>,
 }
 
 pub struct Player {
@@ -37,6 +38,7 @@ pub struct Player {
     tracker: Tracker,
     song: Option<Song>,
     status: Option<Status>,
+    script: Script,
     nudges: Nudges,
 }
 
@@ -50,6 +52,7 @@ impl Player {
             tracker: Tracker::default(),
             song: None,
             status: None,
+            script: Script::new(),
             nudges: Nudges::load(nudges),
         })
     }
@@ -85,12 +88,17 @@ impl Player {
                 (_, None) => {
                     self.song = None;
                     self.status = None;
+                    self.script.clear();
                 }
             }
         }
         while let Some((song, status)) = self.finder.next() {
             if self.song.as_ref() == Some(&song) && self.status.as_ref() != Some(&status) {
                 events.push(Event::Lyrics(status.clone()));
+                self.script = match &status {
+                    Status::Found(lyrics) => timing::script(lyrics),
+                    _ => Script::new(),
+                };
                 self.status = Some(status);
             }
         }
@@ -101,6 +109,7 @@ impl Player {
         self.finder.look_for(song.clone());
         self.song = Some(song);
         self.status = None;
+        self.script.clear();
     }
 
     pub fn song(&self) -> Option<&Song> {
@@ -116,16 +125,15 @@ impl Player {
     }
 
     pub fn moment(&self) -> Moment<'_> {
-        let (Some(Status::Found(lyrics)), Some(position)) = (&self.status, self.position()) else {
+        let Some(position) = self.position() else {
             return Moment::default();
         };
-        let position = position + LEAD + self.nudge_ms() as f64 / 1000.0;
-        let current = lyrics.at(position);
-        let next = lyrics.lines.partition_point(|line| line.start <= position);
+        let position = position + self.nudge_ms() as f64 / 1000.0;
+        let (line, next) = timing::at(&self.script, position);
         Moment {
-            line: current.map(|(index, _)| &*lyrics.lines[index].text),
-            progress: current.map_or(0.0, |(_, progress)| progress),
-            next: lyrics.lines.get(next).map(|line| &*line.text),
+            position,
+            line,
+            next,
         }
     }
 
@@ -138,13 +146,11 @@ impl Player {
 
     /// The first line is starting now.
     pub fn tap(&mut self) {
-        let Some(Status::Found(lyrics)) = &self.status else {
+        let Some(first) = self.script.first() else {
             return;
         };
         if self.tracker.needs_tap() || self.tracker.tapped() {
-            let first = lyrics.lines.iter().find(|line| !line.text.is_empty());
-            let start = first.map_or(0.0, |line| line.start);
-            self.tracker.tap(start, self.now());
+            self.tracker.tap(first.start, self.now());
         }
     }
 
