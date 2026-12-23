@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalPosition;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
@@ -136,6 +136,7 @@ impl View {
         let attributes = Window::default_attributes()
             .with_title("NoStatic")
             .with_visible(false)
+            .with_inner_size(LogicalSize::new(1280, 720))
             .with_fullscreen(Some(Fullscreen::Borderless(None)));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
@@ -162,6 +163,7 @@ impl View {
         };
         view.draw()?;
         view.window.set_visible(true);
+        view.window.focus_window();
         Ok(view)
     }
 

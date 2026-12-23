@@ -17,6 +17,14 @@ C++ Build Tools.
 cargo run --release
 ```
 
+| Key | Action |
+|---|---|
+| F | Full screen on or off |
+| Esc | Leave full screen, then quit |
+
+On a PC with two graphics cards it uses the integrated one. Add
+`-- --gpu dedicated` to use the other, or `-- --help` to see every option.
+
 ## Privacy
 
 Sound is analysed live in memory and thrown away. Nothing is recorded, saved or
