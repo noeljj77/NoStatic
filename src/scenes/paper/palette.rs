@@ -1,5 +1,6 @@
 //! The colours of the paper and its inks. One set for each song.
 
+use crate::render::fonts::Face;
 use crate::styles::{Look, blend};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +32,8 @@ const fn palette(
             accent: rgb(accent),
             hot: rgb(hot),
             halo: rgb(halo),
+            face: Face::Book,
+            gravity: 1.0,
         },
         prints: [rgb(a), rgb(b), rgb(c)],
     }
@@ -107,6 +110,7 @@ impl Palette {
                 accent: blend(a.accent, b.accent, t),
                 hot: blend(a.hot, b.hot, t),
                 halo: blend(a.halo, b.halo, t),
+                ..*b
             },
             prints: std::array::from_fn(|i| blend(self.prints[i], to.prints[i], t)),
         }

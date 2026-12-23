@@ -10,7 +10,9 @@ use super::gpu::Canvas;
 /// Text not used for this many frames is forgotten.
 const FORGET_AFTER: u64 = 600;
 /// The most pieces of text on screen at once.
-const MOST: usize = 256;
+const MOST: usize = 2048;
+/// The size of the pieces letters break into, in font sizes.
+const SHARD: f32 = 0.55;
 /// The halo is stored this many times smaller than the letters.
 const HALO_SHRINK: usize = 8;
 
@@ -20,6 +22,18 @@ pub enum Anchor {
     Baseline,
     /// `at` is the middle.
     Centre,
+}
+
+/// How letters are breaking apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Break {
+    /// From 0 to 1.
+    pub gone: f32,
+    /// Where it was hit, in pixels.
+    pub from: [f32; 2],
+    pub force: f32,
+    /// 0 is floating.
+    pub gravity: f32,
 }
 
 /// A word, or a message with several lines.
@@ -53,6 +67,9 @@ pub struct Sprite {
     pub soft: f32,
     /// 0 is whole, 1 is gone.
     pub dissolve: f32,
+    /// 0 is sharp, 1 is a cloud of ink.
+    pub bleed: f32,
+    pub broken: Option<Break>,
     pub right_to_left: bool,
 }
 
@@ -75,6 +92,8 @@ impl Sprite {
             lit: 1.0,
             soft: 0.1,
             dissolve: 0.0,
+            bleed: 0.0,
+            broken: None,
             right_to_left: false,
         }
     }
@@ -106,6 +125,10 @@ struct Instance {
     burn: [f32; 4],
     /// Where the word starts and ends across the picture, in reading order.
     span: [f32; 2],
+    /// Bleed, how far it has broken, then the force and gravity.
+    state: [f32; 4],
+    /// Where it was hit, from the pivot, then which piece this is.
+    piece: [f32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -162,6 +185,7 @@ impl TextRenderer {
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
                         4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x2,
+                        8 => Float32x4, 9 => Float32x4,
                     ],
                 })],
             },
@@ -251,8 +275,9 @@ impl TextRenderer {
             if let Some(printed) = printed
                 && visible
             {
-                instances.push(place(sprite, printed));
-                keys.push(key);
+                let start = instances.len() as u32;
+                pieces(sprite, printed, &mut instances);
+                keys.push((key, start..instances.len() as u32));
             }
         }
         let oldest = self.frame.saturating_sub(FORGET_AFTER);
@@ -269,10 +294,10 @@ impl TextRenderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            for (index, key) in (0u32..).zip(&keys) {
+            for (key, pieces) in &keys {
                 if let Some((_, Some(printed))) = self.printed.get(key) {
                     pass.set_bind_group(1, &printed.texture, &[]);
-                    pass.draw(0..4, index..index + 1);
+                    pass.draw(0..4, pieces.clone());
                 }
             }
         });
@@ -308,6 +333,32 @@ impl TextRenderer {
             advance: picture.advance,
         })
     }
+}
+
+/// One instance for a whole word, or one for each piece of a broken one.
+fn pieces(sprite: &Sprite, printed: &Printed, instances: &mut Vec<Instance>) {
+    let whole = place(sprite, printed);
+    let Some(Break {
+        gone,
+        from,
+        force,
+        gravity,
+    }) = sprite.broken
+    else {
+        instances.push(whole);
+        return;
+    };
+    let [columns, rows] = printed
+        .size
+        .map(|side| (side / sprite.size / SHARD).ceil() as usize);
+    let hit = [from[0] - whole.turn[0], from[1] - whole.turn[1]];
+    let room = MOST - instances.len();
+    let cells = (0..rows).flat_map(|y| (0..columns).map(move |x| [x as f32, y as f32]));
+    instances.extend(cells.take(room).map(|[x, y]| Instance {
+        state: [sprite.bleed, gone.max(0.001), force, gravity],
+        piece: [hit[0], hit[1], x, y],
+        ..whole
+    }));
 }
 
 fn place(sprite: &Sprite, printed: &Printed) -> Instance {
@@ -348,6 +399,8 @@ fn place(sprite: &Sprite, printed: &Printed) -> Instance {
         } else {
             [start, end]
         },
+        state: [sprite.bleed.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+        piece: [0.0; 4],
     }
 }
 

@@ -1,18 +1,25 @@
 //! Ways for words to appear, live and leave. Any scene can use any of them.
 
+pub mod block;
+pub mod drift;
 pub mod glow;
+pub mod ink;
 pub mod kinetic;
 pub mod layout;
+pub mod shatter;
 
 use std::sync::Arc;
 
-use crate::lyrics::timing::Cue;
+use self::block::Block;
+use crate::lyrics::timing::{Cue, TimedWord};
 use crate::render::fonts::{Face, Fonts};
 use crate::render::text::{Anchor, Sprite};
 use crate::scenes::SceneInput;
 
-/// How long a line takes to leave, in seconds. A quiet one takes longer.
-const LEAVE_SECONDS: (f32, f32) = (0.45, 0.26);
+/// How visible words are before they are sung.
+const UNSUNG: f32 = 0.5;
+/// The shortest time to light a word, so a quick one doesn't blink.
+const QUICKEST: f64 = 0.18;
 /// Lines that keep coming back stop getting stronger after this many times.
 const MOST_RETURNS: u32 = 4;
 
@@ -21,21 +28,44 @@ pub enum Style {
     #[default]
     Glow,
     Kinetic,
+    Drift,
+    Ink,
+    Shatter,
 }
 
 impl Style {
+    pub const ALL: [Self; 5] = [
+        Self::Glow,
+        Self::Kinetic,
+        Self::Drift,
+        Self::Ink,
+        Self::Shatter,
+    ];
+
     pub fn next(self) -> Self {
-        match self {
-            Self::Glow => Self::Kinetic,
-            Self::Kinetic => Self::Glow,
-        }
+        let place = Self::ALL.iter().position(|style| *style == self);
+        Self::ALL[(place.unwrap_or(0) + 1) % Self::ALL.len()]
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Glow => "Glow",
             Self::Kinetic => "Kinetic",
+            Self::Drift => "Drift",
+            Self::Ink => "Ink",
+            Self::Shatter => "Shatter",
         }
+    }
+
+    /// How long a line takes to leave, in seconds. A quiet one takes longer.
+    fn leave_seconds(self, energy: f32) -> f32 {
+        let (quiet, loud) = match self {
+            Self::Glow | Self::Kinetic => (0.45, 0.26),
+            Self::Drift => (0.75, 0.45),
+            Self::Ink => (0.8, 0.45),
+            Self::Shatter => (0.75, 0.55),
+        };
+        mix(quiet, loud, energy)
     }
 }
 
@@ -50,6 +80,10 @@ pub struct Look {
     /// A word as it burns, and the light it gives off.
     pub hot: [f32; 3],
     pub halo: [f32; 3],
+    /// The lettering for calm styles.
+    pub face: Face,
+    /// How hard pieces of broken letters fall. 0 is floating.
+    pub gravity: f32,
 }
 
 /// A line on its way through the scene.
@@ -66,7 +100,7 @@ struct Performance {
 }
 
 enum Layout {
-    Glow(glow::Layout),
+    Block(Block),
     Kinetic(kinetic::Layout),
 }
 
@@ -91,6 +125,20 @@ impl Moment<'_> {
     pub fn strength(&self) -> f32 {
         strength(self.cue)
     }
+
+    /// Lights up as much of a word as has been sung.
+    fn sing(&self, word: &TimedWord, sprite: &mut Sprite) {
+        let sung = (self.position - word.start) / (word.end - word.start).max(QUICKEST);
+        sprite.lit = sung.clamp(0.0, 1.0) as f32;
+        // A guess gets a wide, soft edge, so being a little off doesn't show.
+        sprite.soft = if self.cue.exact { 0.2 } else { 0.7 };
+    }
+
+    /// 1 while a word is sung. After `seconds` it has cooled to a third.
+    fn heat(&self, word: &TimedWord, seconds: f64) -> f32 {
+        let since = self.position - word.start - (word.end - word.start).max(QUICKEST);
+        (-since.max(0.0) / seconds).exp() as f32
+    }
 }
 
 fn strength(cue: &Cue) -> f32 {
@@ -98,10 +146,40 @@ fn strength(cue: &Cue) -> f32 {
 }
 
 impl Layout {
-    fn new(cue: &Cue, style: Style, energy: f32, size: [f32; 2], fonts: &mut Fonts) -> Self {
-        match style {
-            Style::Glow => Self::Glow(glow::lay_out(cue, energy, size, fonts)),
-            Style::Kinetic => Self::Kinetic(kinetic::lay_out(cue, energy, size, fonts)),
+    fn new(
+        cue: &Cue,
+        style: Style,
+        look: &Look,
+        energy: f32,
+        size: [f32; 2],
+        fonts: &mut Fonts,
+    ) -> Self {
+        let plan = match style {
+            Style::Kinetic => return Self::Kinetic(kinetic::lay_out(cue, energy, size, fonts)),
+            Style::Glow => glow::plan(look),
+            Style::Drift => drift::plan(look),
+            Style::Ink => ink::plan(look),
+            Style::Shatter => shatter::plan(look),
+        };
+        Self::Block(Block::new(&plan, cue, energy, size, fonts))
+    }
+
+    fn prepare(&self, sprites: &mut Vec<Sprite>) {
+        match self {
+            Self::Block(block) => block.prepare(sprites),
+            Self::Kinetic(layout) => kinetic::prepare(layout, sprites),
+        }
+    }
+
+    fn draw(&self, style: Style, moment: &Moment, sprites: &mut Vec<Sprite>) {
+        match self {
+            Self::Kinetic(layout) => kinetic::draw(layout, moment, sprites),
+            Self::Block(block) => match style {
+                Style::Drift => drift::draw(block, moment, sprites),
+                Style::Ink => ink::draw(block, moment, sprites),
+                Style::Shatter => shatter::draw(block, moment, sprites),
+                Style::Glow | Style::Kinetic => glow::draw(block, moment, sprites),
+            },
         }
     }
 }
@@ -119,6 +197,8 @@ struct Ready {
 #[derive(Default)]
 pub struct Performer {
     lines: Vec<Performance>,
+    /// A line that left early, and the song position where it did.
+    done: Option<(Arc<Cue>, f64)>,
     ready: Option<Ready>,
     sprites: Vec<Sprite>,
 }
@@ -136,7 +216,19 @@ impl Performer {
         let style = input.style;
         let wanted = input
             .line
-            .filter(|cue| !input.lyrics_hidden && input.position < leaves(cue, energy));
+            .filter(|cue| !input.lyrics_hidden && input.position < leaves(cue, style, energy));
+        // Letters that are ready to break wait for a beat to do it.
+        if let Some(cue) = wanted
+            && style == Style::Shatter
+            && input.audio.onset
+            && input.position > sung(cue)
+        {
+            self.done = Some((cue.clone(), input.position));
+        }
+        let done = self.done.as_ref();
+        let wanted = wanted.filter(|cue| {
+            !done.is_some_and(|(done, at)| Arc::ptr_eq(done, cue) && input.position >= *at)
+        });
         for line in &mut self.lines {
             let same = wanted.is_some_and(|cue| Arc::ptr_eq(cue, &line.cue));
             if line.left.is_none() && !(same && line.style == style) {
@@ -147,14 +239,14 @@ impl Performer {
 
         match self.lines.iter_mut().find(|line| line.left.is_none()) {
             Some(line) if line.size != size => {
-                line.layout = Layout::new(&line.cue, line.style, line.energy, size, fonts);
+                line.layout = Layout::new(&line.cue, line.style, look, line.energy, size, fonts);
                 line.size = size;
             }
             Some(_) => {}
             None => self.lines.extend(wanted.map(|cue| Performance {
                 cue: cue.clone(),
                 style,
-                layout: Layout::new(cue, style, energy, size, fonts),
+                layout: Layout::new(cue, style, look, energy, size, fonts),
                 size,
                 energy,
                 came: input.time,
@@ -174,14 +266,11 @@ impl Performer {
                 age: input.time - line.came,
                 leaving: leaving(line, input.time),
             };
-            match &line.layout {
-                Layout::Glow(layout) => glow::draw(layout, &moment, &mut self.sprites),
-                Layout::Kinetic(layout) => kinetic::draw(layout, &moment, &mut self.sprites),
-            }
+            line.layout.draw(line.style, &moment, &mut self.sprites);
             translation(&moment, &mut self.sprites);
         }
         if let Some(cue) = input.next.filter(|_| !input.lyrics_hidden) {
-            self.get_ready(cue, style, energy, size, fonts);
+            self.get_ready(cue, style, look, energy, size, fonts);
         }
         &self.sprites
     }
@@ -191,6 +280,7 @@ impl Performer {
         &mut self,
         cue: &Arc<Cue>,
         style: Style,
+        look: &Look,
         energy: f32,
         size: [f32; 2],
         fonts: &mut Fonts,
@@ -201,10 +291,7 @@ impl Performer {
         };
         if self.ready.as_ref().filter(still_right).is_none() {
             let mut sprites = Vec::new();
-            match Layout::new(cue, style, energy, size, fonts) {
-                Layout::Glow(layout) => glow::prepare(&layout, cue, &mut sprites),
-                Layout::Kinetic(layout) => kinetic::prepare(&layout, &mut sprites),
-            }
+            Layout::new(cue, style, look, energy, size, fonts).prepare(&mut sprites);
             for sprite in &mut sprites {
                 sprite.dissolve = 1.0;
             }
@@ -222,22 +309,27 @@ impl Performer {
     }
 }
 
-fn leave_seconds(energy: f32) -> f32 {
-    mix(LEAVE_SECONDS.0, LEAVE_SECONDS.1, energy)
+/// The song position where a line has been sung.
+fn sung(cue: &Cue) -> f64 {
+    cue.words.last().map_or(cue.start, |word| word.end)
 }
 
 /// The song position where a line starts to leave. It makes room for the next
 /// one, but never before it has been sung.
-fn leaves(cue: &Cue, energy: f32) -> f64 {
-    let sung = cue.words.last().map_or(cue.start, |word| word.end);
-    let early = cue.leaves() - 0.6 * leave_seconds(energy) as f64;
+fn leaves(cue: &Cue, style: Style, energy: f32) -> f64 {
+    let early = cue.leaves() - 0.6 * style.leave_seconds(energy) as f64;
     // A guess isn't worth crowding the next line for.
-    let sung = if cue.exact { sung - 0.1 } else { sung - 0.4 };
+    let sung = match (style, cue.exact) {
+        // Nothing breaks until it has been sung.
+        (Style::Shatter, _) => sung(cue),
+        (_, true) => sung(cue) - 0.1,
+        (_, false) => sung(cue) - 0.4,
+    };
     early.max(sung).min(cue.leaves())
 }
 
 fn leaving(line: &Performance, time: f32) -> f32 {
-    let seconds = leave_seconds(line.energy);
+    let seconds = line.style.leave_seconds(line.energy);
     line.left
         .map_or(0.0, |left| ((time - left) / seconds).min(1.0))
 }
@@ -288,6 +380,8 @@ mod tests {
         accent: [0.5; 3],
         hot: [1.0, 0.5, 0.0],
         halo: [1.0, 0.7, 0.3],
+        face: Face::Book,
+        gravity: 1.0,
     };
 
     /// Plays the demo lyrics and calls `check` with every frame.
@@ -318,7 +412,7 @@ mod tests {
 
     #[test]
     fn words_never_run_off_the_screen() {
-        for style in [Style::Glow, Style::Kinetic] {
+        for style in Style::ALL {
             for size in [[1920.0, 1080.0], [1000.0, 1400.0], [640.0, 200.0]] {
                 for energy in [0.0, 1.0] {
                     let mut fonts = Fonts::default();
@@ -327,6 +421,7 @@ mod tests {
                             // Words that are arriving or leaving may overlap the edge.
                             sprite.dissolve == 0.0
                                 && sprite.ink[3] >= 1.0
+                                && sprite.broken.is_none()
                                 && sprite.anchor == Anchor::Baseline
                         }) {
                             let shape = fonts.measure(&sprite.text, sprite.face);
@@ -350,12 +445,12 @@ mod tests {
 
     #[test]
     fn words_leave_completely_in_a_gap() {
-        for style in [Style::Glow, Style::Kinetic] {
+        for style in Style::ALL {
             let mut seen = 0;
             play(style, [1920.0, 1080.0], 0.5, |position, sprites| {
                 let showing = sprites
                     .iter()
-                    .filter(|sprite| sprite.dissolve < 1.0)
+                    .filter(|sprite| sprite.dissolve < 1.0 && sprite.ink[3] > 0.0)
                     .count();
                 if (23.0..24.8).contains(&position) || position > 55.0 {
                     assert_eq!(showing, 0, "{style:?} at {position:.2}");
@@ -374,7 +469,7 @@ mod tests {
             let Some(cue) = timing::at(&script, position).0 else {
                 return;
             };
-            if position < cue.enters() + 1.0 || position >= leaves(cue, 0.5) {
+            if position < cue.enters() + 1.0 || position >= leaves(cue, Style::Glow, 0.5) {
                 return;
             }
             for word in &cue.words {

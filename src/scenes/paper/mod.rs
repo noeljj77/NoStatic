@@ -9,11 +9,10 @@ mod sheet;
 use bytemuck::{Pod, Zeroable};
 
 use self::palette::Palette;
-use super::SceneInput;
-use crate::render::fonts::Fonts;
+use super::{Scene, SceneInput};
 use crate::render::gpu::Canvas;
-use crate::render::text::Sprite;
-use crate::styles::{Performer, with};
+use crate::render::text::TextRenderer;
+use crate::styles::{Performer, Style, with};
 
 /// How strong the printed shapes are while there are words over them.
 const PALE: f32 = 0.10;
@@ -167,25 +166,6 @@ impl PaperScene {
         }
     }
 
-    /// Draws the sheet, and returns the words to put on it.
-    pub fn draw(&mut self, input: &SceneInput, canvas: &Canvas, fonts: &mut Fonts) -> &[Sprite] {
-        let colours = self.colours(input);
-        let uniforms = self.follow(input, canvas.size, &colours);
-        let bytes = bytemuck::bytes_of(&uniforms);
-        canvas.queue.write_buffer(&self.uniforms, 0, bytes);
-        canvas.pass("paper", Some(colours.look.paper), |pass| {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bindings, &[]);
-            pass.draw(0..3, 0..1);
-        });
-        self.words.perform(input, &colours.look, canvas.size, fonts)
-    }
-
-    /// A colour for small messages on this paper.
-    pub fn ink(&self, time: f32) -> [f32; 3] {
-        self.repaint(time).look.ink
-    }
-
     fn repaint(&self, time: f32) -> Palette {
         let t = ((time - self.repainted) / REPAINT_SECONDS).clamp(0.0, 1.0);
         self.before.towards(&self.palette, t * t * (3.0 - 2.0 * t))
@@ -284,5 +264,35 @@ impl PaperScene {
                 0.0,
             ],
         }
+    }
+}
+
+impl Scene for PaperScene {
+    fn name(&self) -> &'static str {
+        "Paper"
+    }
+
+    fn style(&self) -> Style {
+        Style::Glow
+    }
+
+    fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
+        let colours = self.colours(input);
+        let uniforms = self.follow(input, canvas.size, &colours);
+        let bytes = bytemuck::bytes_of(&uniforms);
+        canvas.queue.write_buffer(&self.uniforms, 0, bytes);
+        canvas.pass("paper", Some(colours.look.paper), |pass| {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.draw(0..3, 0..1);
+        });
+        let words = self
+            .words
+            .perform(input, &colours.look, canvas.size, &mut text.fonts);
+        text.draw(canvas, words);
+    }
+
+    fn ink(&self, time: f32) -> [f32; 3] {
+        self.repaint(time).look.ink
     }
 }

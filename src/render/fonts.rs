@@ -20,6 +20,10 @@ pub enum Face {
     Plain,
     /// Calm and bookish, for reading.
     Book,
+    /// Written with a finger.
+    Hand,
+    /// Thin and wide open.
+    Light,
     /// As heavy as possible, for filling the screen.
     Poster,
 }
@@ -53,11 +57,16 @@ fn script(text: &str) -> Script {
 /// The first of these that is installed is used.
 fn wanted(face: Face, script: Script) -> &'static [(&'static str, u16)] {
     match (face, script) {
+        (Face::Light, Script::India) => &[("Nirmala UI", 400)],
+        (Face::Light, Script::Korean) => &[("Malgun Gothic", 400)],
+        (Face::Light, Script::Japanese) => &[("Yu Gothic", 400)],
+        (Face::Light, _) => &[("Segoe UI", 300)],
         (_, Script::India) => &[("Nirmala UI", 700)],
         (_, Script::Korean) => &[("Malgun Gothic", 700)],
         (_, Script::Japanese) => &[("Yu Gothic", 700)],
         (Face::Plain, _) => &[("Segoe UI", 600)],
-        (Face::Book, Script::Arabic) => &[("Times New Roman", 700)],
+        (Face::Book | Face::Hand, Script::Arabic) => &[("Times New Roman", 700)],
+        (Face::Hand, Script::Other) => &[("Segoe Print", 700), ("Georgia", 700)],
         (Face::Poster, Script::Arabic) => &[("Dubai", 700), ("Segoe UI", 700)],
         (Face::Book, Script::Other) => &[("Georgia", 700)],
         (Face::Poster, Script::Other) => &[("Segoe UI Black", 900), ("Arial Black", 900)],
@@ -248,7 +257,13 @@ mod tests {
     #[test]
     fn every_language_has_letters_and_not_empty_boxes() {
         let mut fonts = Fonts::default();
-        for face in [Face::Plain, Face::Book, Face::Poster] {
+        for face in [
+            Face::Plain,
+            Face::Book,
+            Face::Hand,
+            Face::Light,
+            Face::Poster,
+        ] {
             for word in WORDS {
                 let buffer = fonts.lay_out(word, face, 50.0, None);
                 let mut glyphs = buffer.layout_runs().flat_map(|run| run.glyphs);

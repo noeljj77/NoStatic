@@ -22,11 +22,9 @@ use crate::render::gpu::{Canvas, Error, Preference};
 use crate::render::quads::QuadRenderer;
 use crate::render::screen::{Acquired, Screen};
 use crate::render::text::{Sprite, TextRenderer};
-use crate::scenes::SceneInput;
 use crate::scenes::debug::{self, DebugScene};
-use crate::scenes::paper::PaperScene;
+use crate::scenes::{SceneInput, Stage};
 use crate::stats::Stats;
-use crate::styles::Style;
 use crate::ui::{self, Notice, Reason};
 
 const HIDE_POINTER_AFTER: Duration = Duration::from_secs(2);
@@ -138,8 +136,7 @@ struct View {
     screen: Screen,
     quads: QuadRenderer,
     text: TextRenderer,
-    paper: PaperScene,
-    style: Style,
+    stage: Stage,
     lyrics_hidden: bool,
     debug: DebugScene,
     show_debug: bool,
@@ -174,7 +171,7 @@ impl View {
         )?;
         let quads = QuadRenderer::new(&screen.gpu.device, screen.format());
         let text = TextRenderer::new(&screen.gpu.device, screen.format());
-        let paper = PaperScene::new(&screen.gpu.device, &screen.gpu.queue, screen.format());
+        let stage = Stage::new(&screen.gpu.device, &screen.gpu.queue, screen.format());
         let data = dirs::data_local_dir().map(|folder| folder.join("NoStatic"));
         let online = (!options.offline).then(|| Box::new(Lrclib::default()) as Box<dyn Source>);
         let places = Places {
@@ -188,8 +185,7 @@ impl View {
             screen,
             quads,
             text,
-            paper,
-            style: Style::default(),
+            stage,
             lyrics_hidden: false,
             debug: DebugScene::default(),
             show_debug: false,
@@ -237,8 +233,16 @@ impl View {
                 .set_fullscreen((!full_screen).then_some(Fullscreen::Borderless(None))),
             Key::Character("d" | "D") => self.show_debug = !self.show_debug,
             Key::Character("l" | "L") => {
-                self.style = self.style.next();
-                self.notice.show(self.style.name(), self.time());
+                self.stage.next_style();
+                self.notice.show(self.stage.style().name(), self.time());
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                self.stage.next();
+                self.notice.show(self.stage.scene().name(), self.time());
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                self.stage.previous();
+                self.notice.show(self.stage.scene().name(), self.time());
             }
             Key::Character("h" | "H") => {
                 self.lyrics_hidden = !self.lyrics_hidden;
@@ -315,7 +319,7 @@ impl View {
             time,
             audio: self.audio,
             song: self.player.song().map_or(0, song_id),
-            style: self.style,
+            style: self.stage.style(),
             lyrics_hidden: self.lyrics_hidden,
             position: moment.position,
             line: moment.line,
@@ -341,10 +345,8 @@ impl View {
             let quads = self.debug.draw(&input, canvas.size, &notes);
             self.quads.draw(&canvas, debug::BACKGROUND, quads);
         } else {
-            let fonts = &mut self.text.fonts;
-            let mut sprites = self.paper.draw(&input, &canvas, fonts).to_vec();
-            sprites.extend(message);
-            self.text.draw(&canvas, &sprites);
+            self.stage.scene().draw(&input, &canvas, &mut self.text);
+            self.text.draw(&canvas, message.as_slice());
         }
         self.screen.present(frame);
         self.stats
@@ -354,7 +356,7 @@ impl View {
 
     /// What to tell the user at the bottom of the screen, if anything.
     fn message(&mut self, time: f32, size: [f32; 2]) -> Option<Sprite> {
-        let colour = self.paper.ink(time);
+        let colour = self.stage.scene().ink(time);
         if let Some(notice) = self.notice.draw(time, size, colour) {
             return Some(notice);
         }

@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use crate::audio::AudioFrame;
 use crate::lyrics::timing::Cue;
+use crate::render::gpu::Canvas;
+use crate::render::text::TextRenderer;
 use crate::styles::Style;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -24,4 +26,68 @@ pub struct SceneInput<'a> {
     pub line: Option<&'a Arc<Cue>>,
     /// The line after that, so a scene can get it ready.
     pub next: Option<&'a Arc<Cue>>,
+}
+
+/// Somewhere for the words to be.
+pub trait Scene {
+    fn name(&self) -> &'static str;
+
+    /// The lyric style that suits it best.
+    fn style(&self) -> Style;
+
+    /// Draws everything, words included.
+    fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer);
+
+    /// A colour for small messages at the bottom.
+    fn ink(&self, time: f32) -> [f32; 3];
+}
+
+/// Makes a scene, given the graphics card and the colour format to draw in.
+type Make = fn(&wgpu::Device, &wgpu::Queue, wgpu::TextureFormat) -> Box<dyn Scene>;
+
+/// Every scene, in the order the arrow keys go through them.
+pub const SCENES: [Make; 1] =
+    [|device, queue, format| Box::new(paper::PaperScene::new(device, queue, format))];
+
+/// All the scenes, and which one is showing.
+pub struct Stage {
+    /// Each remembers the lyric style that was last used in it.
+    scenes: Vec<(Box<dyn Scene>, Style)>,
+    showing: usize,
+}
+
+impl Stage {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let made = SCENES.iter().map(|make| make(device, queue, format));
+        Self {
+            scenes: made
+                .map(|scene| {
+                    let style = scene.style();
+                    (scene, style)
+                })
+                .collect(),
+            showing: 0,
+        }
+    }
+
+    pub fn scene(&mut self) -> &mut dyn Scene {
+        &mut *self.scenes[self.showing].0
+    }
+
+    pub fn style(&self) -> Style {
+        self.scenes[self.showing].1
+    }
+
+    pub fn next_style(&mut self) {
+        let style = &mut self.scenes[self.showing].1;
+        *style = style.next();
+    }
+
+    pub fn next(&mut self) {
+        self.showing = (self.showing + 1) % self.scenes.len();
+    }
+
+    pub fn previous(&mut self) {
+        self.showing = (self.showing + self.scenes.len() - 1) % self.scenes.len();
+    }
 }

@@ -12,6 +12,7 @@ NoStatic, a full-screen music visualiser
   --lyrics FOLDER             Where your .lrc files are (normally Music\\NoStatic)
   --offline                   Never look for lyrics online
   --demo [FOLDER]             Save frames of a generated track, without a window
+  --only NAME                 With --demo, only the runs with this in their name
   --measure SECONDS           Run for a while, print timings, then quit
   --uncapped                  Draw as fast as possible, for measuring
 ";
@@ -25,6 +26,7 @@ fn main() -> Result<(), Error> {
         offline: false,
     };
     let mut demo_folder = None;
+    let mut only = None;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -39,6 +41,7 @@ fn main() -> Result<(), Error> {
                 let folder = args.next_if(|next| !next.starts_with("--"));
                 demo_folder = Some(PathBuf::from(folder.unwrap_or("demo-frames".into())));
             }
+            "--only" => only = Some(args.next().ok_or("--only needs a name")?),
             "--measure" => {
                 let seconds = args.next().and_then(|s| s.parse().ok());
                 let seconds = seconds.ok_or("--measure needs a number of seconds")?;
@@ -58,7 +61,7 @@ fn main() -> Result<(), Error> {
         }
     }
     match demo_folder {
-        Some(folder) => demo::run(&folder, options.gpu),
+        Some(folder) => demo::run(&folder, options.gpu, only.as_deref()),
         None => app::run(options),
     }
 }

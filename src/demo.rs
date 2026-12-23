@@ -11,9 +11,8 @@ use crate::render::gpu::{self, Canvas, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
 use crate::render::quads::QuadRenderer;
 use crate::render::text::TextRenderer;
-use crate::scenes::SceneInput;
 use crate::scenes::debug::{self, DebugScene};
-use crate::scenes::paper::PaperScene;
+use crate::scenes::{SCENES, SceneInput};
 use crate::styles::Style;
 use crate::ui;
 
@@ -24,11 +23,16 @@ const FPS: usize = 60;
 const LYRICS: &str = include_str!("../tests/demo.lrc");
 /// In every line, at the changes between some, and in the gaps.
 const SAVE_AT: [f32; 24] = [
-    0.95, 1.4, 2.6, 3.5, 3.95, 4.5, 6.0, 8.62, 11.0, 12.0, 14.0, 17.0, 20.2, 21.3, 24.0, 26.2,
-    26.9, 29.5, 32.6, 33.45, 35.2, 37.0, 40.5, 43.5,
+    0.95, 1.4, 2.6, 3.8, 4.1, 4.5, 6.0, 8.62, 11.0, 12.0, 14.0, 17.0, 20.2, 21.3, 24.0, 26.2, 26.9,
+    29.5, 32.6, 33.45, 35.2, 37.0, 40.5, 43.5,
 ];
+/// Fewer, for styles that are looked at closely somewhere else.
+const SOME: [f32; 8] = [1.4, 3.9, 6.0, 11.0, 14.0, 20.2, 32.6, 35.6];
+/// When there are no words.
+const EMPTY: [f32; 4] = [3.0, 12.0, 21.0, 30.0];
 
-pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
+/// Each line of the table is a song. `only` picks the ones whose name has it.
+pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<(), Error> {
     std::fs::create_dir_all(folder)?;
     let gpu = Gpu::open(gpu::instance(), None, preference)?;
     let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
@@ -36,19 +40,23 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
     let none = timing::script(&Lyrics::default());
     // Each song gets its own colours, so use a different one every time.
     let runs = [
-        ("glow", 1, Style::Glow, &words, &SAVE_AT[..]),
-        ("kinetic", 4, Style::Kinetic, &words, &SAVE_AT[..]),
-        ("no-lyrics", 3, Style::Glow, &none, &[3.0, 12.0, 30.0]),
+        ("paper-glow", 0, 1, Style::Glow, &words, &SAVE_AT[..]),
+        ("paper-kinetic", 0, 4, Style::Kinetic, &words, &SAVE_AT[..]),
+        ("paper-ink", 0, 5, Style::Ink, &words, &SOME[..]),
+        ("paper-shatter", 0, 3, Style::Shatter, &words, &SAVE_AT[..]),
+        ("paper-empty", 0, 3, Style::Glow, &none, &EMPTY[..]),
     ];
     std::thread::scope(|threads| {
-        let start = |(name, song, style, script, save_at)| {
+        let start = |(name, scene, song, style, script, save_at)| {
             let gpu = &gpu;
             threads.spawn(move || {
-                let saved = play(gpu, folder, name, song, style, script, save_at);
+                let saved = play(gpu, folder, name, (scene, song, style), script, save_at);
                 saved.map_err(|error| error.to_string())
             })
         };
-        for thread in runs.map(start) {
+        let wanted = |run: &(&str, _, _, _, _, _)| only.is_none_or(|only| run.0.contains(only));
+        let started: Vec<_> = runs.into_iter().filter(wanted).map(start).collect();
+        for thread in started {
             thread.join().map_err(|_| "the demo stopped early")??;
         }
         Ok(())
@@ -59,8 +67,7 @@ fn play(
     gpu: &Gpu,
     folder: &Path,
     name: &str,
-    song: u64,
-    style: Style,
+    (scene, song, style): (usize, u64, Style),
     script: &Script,
     save_at: &[f32],
 ) -> Result<(), Error> {
@@ -75,7 +82,7 @@ fn play(
         size: SIZE.map(|side| side as f32),
     };
     let mut text = TextRenderer::new(device, offscreen::FORMAT);
-    let mut paper = PaperScene::new(device, queue, offscreen::FORMAT);
+    let mut scene = SCENES[scene](device, queue, offscreen::FORMAT);
     let mut debug_view = DebugScene::default();
     let mut analyser = Analyser::new(RATE);
     let mut audio = AudioFrame::default();
@@ -96,17 +103,12 @@ fn play(
             line,
             next,
         };
-        let mut sprites = paper.draw(&input, &canvas, &mut text.fonts).to_vec();
+        scene.draw(&input, &canvas, &mut text);
         if time < 4.0 {
-            let colour = paper.ink(time);
-            sprites.push(ui::line(
-                "Paper Boats\nNoStatic Demo",
-                1.0,
-                canvas.size,
-                colour,
-            ));
+            let colour = scene.ink(time);
+            let title = ui::line("Paper Boats\nNoStatic Demo", 1.0, canvas.size, colour);
+            text.draw(&canvas, &[title]);
         }
-        text.draw(&canvas, &sprites);
         limiter.show(device, queue, 1.0 / FPS as f32, picture.texture());
         let quads = debug_view.draw(&input, canvas.size, &[]);
         if save_at.next_if(|at| time >= **at).is_some() {
@@ -114,7 +116,7 @@ fn play(
             picture.save(gpu, &path)?;
             println!("Saved {}", path.display());
             // The analysis hears the same thing every time, so once is enough.
-            if script.is_empty() {
+            if name == "paper-empty" {
                 let mut renderer = QuadRenderer::new(device, offscreen::FORMAT);
                 renderer.draw(&canvas, debug::BACKGROUND, quads);
                 limiter.show(device, queue, 2.0, picture.texture());
