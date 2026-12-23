@@ -128,7 +128,7 @@ pub fn phrases(words: &[&str], most: usize) -> Vec<Range<usize>> {
         best[end] = (f32::INFINITY, end - 1);
         for start in end.saturating_sub(most)..end {
             let uneven = (end - start) as f32 - ideal;
-            let cost = best[start].0 + 0.3 * uneven * uneven + cut_cost(words, end);
+            let cost = best[start].0 + 0.2 * uneven * uneven + cut_cost(words, end);
             if cost < best[end].0 {
                 best[end] = (cost, start);
             }
@@ -145,6 +145,17 @@ pub fn phrases(words: &[&str], most: usize) -> Vec<Range<usize>> {
     phrases
 }
 
+/// English words that belong with what comes after them.
+const LEADING: [&str; 22] = [
+    "a", "an", "the", "my", "your", "his", "her", "our", "their", "its", "this", "that", "i",
+    "i'm", "we", "you", "he", "she", "they", "it", "is", "no",
+];
+/// English words that start a new part of a sentence.
+const JOINING: [&str; 22] = [
+    "and", "but", "or", "so", "to", "of", "in", "on", "at", "by", "for", "from", "with", "into",
+    "like", "when", "while", "where", "if", "until", "through", "over",
+];
+
 /// How bad it is to cut a line before word number `at`.
 pub fn cut_cost(words: &[&str], at: usize) -> f32 {
     if at == 0 || at >= words.len() {
@@ -160,8 +171,14 @@ pub fn cut_cost(words: &[&str], at: usize) -> f32 {
     {
         return 0.0;
     }
-    let small = before.is_ascii() && before.len() <= 3;
-    if small { 4.0 } else { 1.0 }
+    let is_one_of = |list: &[&str], word: &str| list.iter().any(|w| w.eq_ignore_ascii_case(word));
+    if is_one_of(&LEADING, before) || is_one_of(&JOINING, before) {
+        4.0
+    } else if is_one_of(&JOINING, words[at]) {
+        0.4
+    } else {
+        1.0
+    }
 }
 
 #[cfg(test)]

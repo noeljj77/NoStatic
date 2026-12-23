@@ -2,6 +2,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use super::gpu::Canvas;
+
 const INITIAL_CAPACITY: u64 = 4_096;
 
 #[repr(C)]
@@ -76,45 +78,22 @@ impl QuadRenderer {
         }
     }
 
-    /// Clears `target` to `background`, then draws `quads` in order.
-    pub fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target: &wgpu::TextureView,
-        size: [f32; 2],
-        background: [f32; 3],
-        quads: &[Quad],
-    ) {
+    /// Clears the canvas to `background`, then draws `quads` in order.
+    pub fn draw(&mut self, canvas: &Canvas, background: [f32; 3], quads: &[Quad]) {
         let needed = quads.len() as u64;
         if needed * size_of::<Quad>() as u64 > self.instances.size() {
-            self.instances = instance_buffer(device, needed.next_power_of_two());
+            self.instances = instance_buffer(canvas.device, needed.next_power_of_two());
         }
+        let queue = canvas.queue;
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(quads));
-        let viewport = [size[0], size[1], 0.0, 0.0];
+        let viewport = [canvas.size[0], canvas.size[1], 0.0, 0.0];
         queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
-
-        let [r, g, b] = background.map(f64::from);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("quads"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
+        canvas.pass("quads", Some(background), |pass| {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.set_vertex_buffer(0, self.instances.slice(..));
+            pass.draw(0..4, 0..quads.len() as u32);
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bindings, &[]);
-        pass.set_vertex_buffer(0, self.instances.slice(..));
-        pass.draw(0..4, 0..quads.len() as u32);
-        drop(pass);
-        queue.submit([encoder.finish()]);
     }
 }
 

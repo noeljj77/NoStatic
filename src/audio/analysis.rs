@@ -303,13 +303,13 @@ mod tests {
     fn finds_the_kicks_in_a_full_song() {
         let found = beat_times(&analyse(&synth::song(RATE), RATE));
         let beat = 60.0 / synth::SONG_BPM;
-        let kicks = (16..40).map(|i| i as f32 * beat);
+        let kicks = (16..78).map(|i| i as f32 * beat);
         for kick in kicks {
             let hit = found.iter().any(|t| (-0.001..0.04).contains(&(t - kick)));
             assert!(hit, "missed the kick at {kick}s: {found:?}");
         }
         let full: Vec<_> = found.iter().filter(|t| **t > 16.0 * beat - 0.01).collect();
-        assert_eq!(full.len(), 24, "beats that aren't kicks: {full:?}");
+        assert_eq!(full.len(), 62, "beats that aren't kicks: {full:?}");
     }
 
     #[test]

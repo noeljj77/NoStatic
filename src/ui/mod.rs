@@ -1,12 +1,12 @@
 //! Small messages over the scene.
 
 use crate::lyrics::finder::Status;
-use crate::render::quads::Quad;
-use crate::render::text::Text;
+use crate::render::fonts::Face;
+use crate::render::text::{Anchor, Sprite};
 
 const SECONDS: f32 = 4.0;
 const FADE_SECONDS: f32 = 0.5;
-const COLOUR: [f32; 3] = [0.72, 0.74, 0.77];
+const REASON_SECONDS: f32 = 10.0;
 
 /// A message near the bottom of the screen that leaves by itself.
 #[derive(Default)]
@@ -21,10 +21,11 @@ impl Notice {
         self.from = time;
     }
 
-    pub fn draw(&self, time: f32, size: [f32; 2]) -> Option<Text> {
+    pub fn draw(&self, time: f32, size: [f32; 2], colour: [f32; 3]) -> Option<Sprite> {
         let age = time - self.from;
         let alpha = (age / FADE_SECONDS).min((SECONDS - age) / FADE_SECONDS);
-        (!self.text.is_empty() && alpha > 0.0).then(|| line(&self.text, alpha.min(1.0), size))
+        (!self.text.is_empty() && alpha > 0.0)
+            .then(|| line(&self.text, alpha.min(1.0), size, colour))
     }
 }
 
@@ -50,27 +51,42 @@ fn problem(status: &Status) -> Option<&'static str> {
     }
 }
 
-/// A quiet line that widens with the sound, for when there are no words.
-pub fn pulse(loudness: f32, size: [f32; 2]) -> Quad {
-    let width = size[0] * (0.02 + 0.3 * loudness);
-    let height = (size[1] * 0.003).max(2.0);
-    let [r, g, b] = COLOUR;
-    Quad {
-        place: [(size[0] - width) / 2.0, size[1] / 2.0, width, height],
-        colour: [r, g, b, 0.6],
+/// The reason there are no lyrics. Once a song is playing it is only shown for
+/// a while, so the scene can have the screen to itself.
+#[derive(Default)]
+pub struct Reason {
+    text: Option<&'static str>,
+    from: f32,
+}
+
+impl Reason {
+    pub fn draw(
+        &mut self,
+        reason: Option<&'static str>,
+        song: bool,
+        time: f32,
+        size: [f32; 2],
+        colour: [f32; 3],
+    ) -> Option<Sprite> {
+        if self.text != reason {
+            (self.text, self.from) = (reason, time);
+        }
+        let age = time - self.from;
+        let end = if song { REASON_SECONDS } else { f32::INFINITY };
+        let alpha = (age / FADE_SECONDS).min((end - age) / FADE_SECONDS);
+        let alpha = alpha.clamp(0.0, 1.0);
+        reason.map(|reason| line(reason, alpha, size, colour))
     }
 }
 
 /// Text in the place notices appear.
-pub fn line(text: &str, alpha: f32, size: [f32; 2]) -> Text {
-    let [r, g, b] = COLOUR;
-    Text {
-        text: text.to_string(),
-        centre: [size[0] / 2.0, size[1] * 0.88],
-        size: (size[1] * 0.028).max(14.0),
-        max_width: size[0] * 0.8,
-        colour: [r, g, b, alpha],
-    }
+pub fn line(text: &str, alpha: f32, size: [f32; 2], [r, g, b]: [f32; 3]) -> Sprite {
+    let height = (size[1] * 0.026).max(14.0);
+    let mut sprite = Sprite::new(text, Face::Plain, height, [r, g, b, 0.8 * alpha]);
+    sprite.anchor = Anchor::Centre;
+    sprite.wrap = Some(size[0] * 0.8);
+    sprite.at = [size[0] / 2.0, size[1] * 0.945];
+    sprite
 }
 
 #[cfg(test)]

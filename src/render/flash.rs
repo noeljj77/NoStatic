@@ -268,7 +268,7 @@ fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::gpu::{Gpu, Preference, instance};
+    use crate::render::gpu::{Canvas, Gpu, Preference, instance};
     use crate::render::offscreen::{FORMAT, Offscreen};
     use crate::render::quads::{Quad, QuadRenderer};
 
@@ -312,14 +312,14 @@ mod tests {
         let mut limiter = FlashLimiter::new(device, FORMAT, SIZE);
         let size = SIZE.map(|side| side as f32);
         let mut frame = |index| {
-            quads.draw(
+            let view = limiter.canvas();
+            let canvas = Canvas {
                 device,
                 queue,
-                &limiter.canvas(),
+                view: &view,
                 size,
-                BLACK,
-                &picture(index),
-            );
+            };
+            quads.draw(&canvas, BLACK, &picture(index));
             limiter.show(device, queue, 1.0 / FPS as f32, screen.texture());
             screen.read(&gpu).unwrap()
         };

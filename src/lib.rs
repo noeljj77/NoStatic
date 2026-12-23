@@ -11,4 +11,5 @@ pub mod render;
 pub mod scenes;
 pub mod session;
 pub mod stats;
+pub mod styles;
 pub mod ui;

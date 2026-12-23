@@ -16,16 +16,18 @@ use crate::audio::capture::Capture;
 use crate::lyrics::finder::Places;
 use crate::lyrics::lrclib::Lrclib;
 use crate::lyrics::source::Source;
+use crate::lyrics::store::song_id;
 use crate::player::{Event, Player};
-use crate::render::gpu::{Error, Preference};
+use crate::render::gpu::{Canvas, Error, Preference};
 use crate::render::quads::QuadRenderer;
 use crate::render::screen::{Acquired, Screen};
-use crate::render::text::TextRenderer;
+use crate::render::text::{Sprite, TextRenderer};
 use crate::scenes::SceneInput;
 use crate::scenes::debug::{self, DebugScene};
-use crate::scenes::plain::{self, PlainScene};
+use crate::scenes::paper::PaperScene;
 use crate::stats::Stats;
-use crate::ui::{self, Notice};
+use crate::styles::Style;
+use crate::ui::{self, Notice, Reason};
 
 const HIDE_POINTER_AFTER: Duration = Duration::from_secs(2);
 /// How long to wait before trying again when Windows has no frame to give.
@@ -136,10 +138,13 @@ struct View {
     screen: Screen,
     quads: QuadRenderer,
     text: TextRenderer,
-    plain: PlainScene,
+    paper: PaperScene,
+    style: Style,
+    lyrics_hidden: bool,
     debug: DebugScene,
     show_debug: bool,
     notice: Notice,
+    reason: Reason,
     player: Player,
     capture: Capture,
     audio: AudioFrame,
@@ -169,6 +174,7 @@ impl View {
         )?;
         let quads = QuadRenderer::new(&screen.gpu.device, screen.format());
         let text = TextRenderer::new(&screen.gpu.device, screen.format());
+        let paper = PaperScene::new(&screen.gpu.device, &screen.gpu.queue, screen.format());
         let data = dirs::data_local_dir().map(|folder| folder.join("NoStatic"));
         let online = (!options.offline).then(|| Box::new(Lrclib::default()) as Box<dyn Source>);
         let places = Places {
@@ -182,10 +188,13 @@ impl View {
             screen,
             quads,
             text,
-            plain: PlainScene::default(),
+            paper,
+            style: Style::default(),
+            lyrics_hidden: false,
             debug: DebugScene::default(),
             show_debug: false,
             notice: Notice::default(),
+            reason: Reason::default(),
             player,
             capture: Capture::start()?,
             audio: AudioFrame::default(),
@@ -227,6 +236,20 @@ impl View {
                 .window
                 .set_fullscreen((!full_screen).then_some(Fullscreen::Borderless(None))),
             Key::Character("d" | "D") => self.show_debug = !self.show_debug,
+            Key::Character("l" | "L") => {
+                self.style = self.style.next();
+                self.notice.show(self.style.name(), self.time());
+            }
+            Key::Character("h" | "H") => {
+                self.lyrics_hidden = !self.lyrics_hidden;
+                let hidden = self.lyrics_hidden;
+                let text = if hidden {
+                    "Lyrics hidden"
+                } else {
+                    "Lyrics shown"
+                };
+                self.notice.show(text, self.time());
+            }
             Key::Character("[") => self.nudge(true),
             Key::Character("]") => self.nudge(false),
             Key::Named(NamedKey::Space) => self.player.tap(),
@@ -285,19 +308,27 @@ impl View {
         self.follow_player();
 
         let time = self.time();
+        let size = self.screen.size().map(|side| side as f32);
+        let message = self.message(time, size);
         let moment = self.player.moment();
         let input = SceneInput {
             time,
             audio: self.audio,
+            song: self.player.song().map_or(0, song_id),
+            style: self.style,
+            lyrics_hidden: self.lyrics_hidden,
             position: moment.position,
             line: moment.line,
             next: moment.next,
         };
-        let size = self.screen.size().map(|side| side as f32);
         let gpu = &self.screen.gpu;
-        let (device, queue) = (&gpu.device, &gpu.queue);
-        let target = self.screen.canvas();
-        let mut texts = Vec::new();
+        let view = self.screen.canvas();
+        let canvas = Canvas {
+            device: &gpu.device,
+            queue: &gpu.queue,
+            view: &view,
+            size,
+        };
         if self.show_debug {
             let mut notes = self.stats.notes();
             notes.push(gpu.name());
@@ -307,32 +338,37 @@ impl View {
             if let Some(position) = self.player.position() {
                 notes.insert(0, format!("POSITION {position:.1} S"));
             }
-            let quads = self.debug.draw(&input, size, &notes);
-            self.quads
-                .draw(device, queue, &target, size, debug::BACKGROUND, quads);
+            let quads = self.debug.draw(&input, canvas.size, &notes);
+            self.quads.draw(&canvas, debug::BACKGROUND, quads);
         } else {
-            let pulse = input.line.is_none();
-            let pulse = pulse.then(|| ui::pulse(self.audio.loudness, size));
-            let quads = pulse.as_slice();
-            self.quads
-                .draw(device, queue, &target, size, plain::BACKGROUND, quads);
-            texts.extend_from_slice(self.plain.draw(&input, size));
-            if self.player.needs_tap() {
-                let hint = "Press space when the first line starts";
-                texts.push(ui::line(hint, 1.0, size));
-            } else if let Some(notice) = self.notice.draw(time, size) {
-                texts.push(notice);
-            } else if time > SETTLE_SECONDS {
-                let (song, silent) = (self.player.song().is_some(), self.audio.silent);
-                let reason = ui::waiting(song, silent, self.player.status());
-                texts.extend(reason.map(|reason| ui::line(reason, 1.0, size)));
-            }
+            let fonts = &mut self.text.fonts;
+            let mut sprites = self.paper.draw(&input, &canvas, fonts).to_vec();
+            sprites.extend(message);
+            self.text.draw(&canvas, &sprites);
         }
-        self.text.draw(device, queue, &target, size, &texts);
         self.screen.present(frame);
         self.stats
             .frame(working.elapsed(), self.heard_at.map(|at| at.elapsed()));
         Ok(())
+    }
+
+    /// What to tell the user at the bottom of the screen, if anything.
+    fn message(&mut self, time: f32, size: [f32; 2]) -> Option<Sprite> {
+        let colour = self.paper.ink(time);
+        if let Some(notice) = self.notice.draw(time, size, colour) {
+            return Some(notice);
+        }
+        if self.lyrics_hidden {
+            return None;
+        }
+        if self.player.needs_tap() {
+            let hint = "Press space when the first line starts";
+            return Some(ui::line(hint, 1.0, size, colour));
+        }
+        let song = self.player.song().is_some();
+        let reason = ui::waiting(song, self.audio.silent, self.player.status());
+        let reason = reason.filter(|_| time > SETTLE_SECONDS);
+        self.reason.draw(reason, song, time, size, colour)
     }
 
     fn finished(&self) -> bool {

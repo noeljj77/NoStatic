@@ -1,58 +1,148 @@
-//! Draws text in any language, using the fonts Windows comes with.
+//! Draws words and messages as pictures that can move, burn and dissolve.
 
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use cosmic_text::{
-    Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight,
-};
 
-/// Text not drawn for this many frames is forgotten.
+use super::fonts::{Face, Fonts, Picture};
+use super::gpu::Canvas;
+
+/// Text not used for this many frames is forgotten.
 const FORGET_AFTER: u64 = 600;
 /// The most pieces of text on screen at once.
-const MOST: usize = 32;
-const LINE_HEIGHT: f32 = 1.35;
+const MOST: usize = 256;
+/// The halo is stored this many times smaller than the letters.
+const HALO_SHRINK: usize = 8;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    /// `at` is where the baseline starts, on the left.
+    Baseline,
+    /// `at` is the middle.
+    Centre,
+}
+
+/// A word, or a message with several lines.
 #[derive(Clone, Debug)]
-pub struct Text {
+pub struct Sprite {
     pub text: String,
-    /// Pixels, from the top left to the middle of the text.
-    pub centre: [f32; 2],
+    pub face: Face,
+    /// Pixels.
     pub size: f32,
-    /// Longer text is wrapped between words.
-    pub max_width: f32,
-    pub colour: [f32; 4],
+    /// Break into centred lines of this width.
+    pub wrap: Option<f32>,
+    /// Pixels, from the top left of the screen.
+    pub at: [f32; 2],
+    pub anchor: Anchor,
+    /// Grows and turns around the middle of the word.
+    pub scale: f32,
+    /// Radians, clockwise.
+    pub angle: f32,
+
+    /// The colour before it is sung.
+    pub rest: [f32; 4],
+    /// The colour after it is sung.
+    pub ink: [f32; 4],
+    /// The colour where it burns, and how hot it is.
+    pub hot: [f32; 4],
+    /// The light around it.
+    pub halo: [f32; 4],
+    /// How much of it has been sung, from 0 to 1.
+    pub lit: f32,
+    /// How wide the edge between sung and unsung is, as a share of the word.
+    pub soft: f32,
+    /// 0 is whole, 1 is gone.
+    pub dissolve: f32,
+    pub right_to_left: bool,
+}
+
+impl Sprite {
+    /// A word in one colour.
+    pub fn new(text: impl Into<String>, face: Face, size: f32, colour: [f32; 4]) -> Self {
+        Self {
+            text: text.into(),
+            face,
+            size,
+            wrap: None,
+            at: [0.0; 2],
+            anchor: Anchor::Baseline,
+            scale: 1.0,
+            angle: 0.0,
+            rest: colour,
+            ink: colour,
+            hot: [0.0; 4],
+            halo: [0.0; 4],
+            lit: 1.0,
+            soft: 0.1,
+            dissolve: 0.0,
+            right_to_left: false,
+        }
+    }
+
+    /// Changes how solid it is, without changing its colours.
+    pub fn fade(&mut self, alpha: f32) {
+        for colour in [&mut self.rest, &mut self.ink, &mut self.halo] {
+            colour[3] *= alpha.clamp(0.0, 1.0);
+        }
+    }
+
+    fn visible(&self) -> bool {
+        self.dissolve < 1.0 && self.rest[3].max(self.ink[3]) > 0.0
+    }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
+    /// Left, top, width and height around the pivot, before turning.
     place: [f32; 4],
-    colour: [f32; 4],
-}
-
-/// Text that has been shaped and drawn into a texture.
-struct Block {
-    texture: wgpu::BindGroup,
-    size: [f32; 2],
-    used: u64,
+    /// The pivot on screen, then scale and angle.
+    turn: [f32; 4],
+    rest: [f32; 4],
+    ink: [f32; 4],
+    hot: [f32; 4],
+    halo: [f32; 4],
+    /// Lit, soft, dissolve and size.
+    burn: [f32; 4],
+    /// Where the word starts and ends across the picture, in reading order.
+    span: [f32; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     text: String,
+    face: Face,
     size: u32,
-    max_width: u32,
+    wrap: u32,
+}
+
+impl Key {
+    fn of(sprite: &Sprite) -> Self {
+        Self {
+            text: sprite.text.clone(),
+            face: sprite.face,
+            size: (sprite.size.round() as u32).max(1),
+            wrap: sprite.wrap.unwrap_or(0.0).round() as u32,
+        }
+    }
+}
+
+/// Text that has been drawn into a texture.
+struct Printed {
+    texture: wgpu::BindGroup,
+    size: [f32; 2],
+    origin: [f32; 2],
+    advance: f32,
 }
 
 pub struct TextRenderer {
-    fonts: FontSystem,
-    glyphs: SwashCache,
+    pub fonts: Fonts,
     pipeline: wgpu::RenderPipeline,
     viewport: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     instances: wgpu::Buffer,
-    blocks: HashMap<Key, Option<Block>>,
+    /// Each with the last frame it was used. `None` if there is nothing to see.
+    printed: HashMap<Key, (u64, Option<Printed>)>,
     frame: u64,
 }
 
@@ -69,7 +159,10 @@ impl TextRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Instance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
+                        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x2,
+                    ],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -84,7 +177,7 @@ impl TextRenderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -123,185 +216,208 @@ impl TextRenderer {
             mapped_at_creation: false,
         });
         Self {
-            fonts: FontSystem::new(),
-            glyphs: SwashCache::new(),
+            fonts: Fonts::default(),
             pipeline,
             viewport,
             bindings,
             instances,
-            blocks: HashMap::new(),
+            printed: HashMap::new(),
             frame: 0,
         }
     }
 
-    /// Draws over what is already in `target`. Fully transparent text isn't
-    /// drawn, but is made ready, so it can appear later without a stutter.
-    pub fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target: &wgpu::TextureView,
-        size: [f32; 2],
-        texts: &[Text],
-    ) {
+    /// Draws over what is already on the canvas. Text that can't be seen yet is
+    /// made ready, a piece each frame, so it can appear later without a stutter.
+    pub fn draw(&mut self, canvas: &Canvas, sprites: &[Sprite]) {
         self.frame += 1;
         let mut instances = Vec::new();
         let mut keys = Vec::new();
-        for text in texts.iter().take(MOST) {
-            let key = Key {
-                text: text.text.clone(),
-                size: text.size.round() as u32,
-                max_width: text.max_width.round() as u32,
-            };
-            if !self.blocks.contains_key(&key) {
-                let block = self.make(device, queue, &key);
-                self.blocks.insert(key.clone(), block);
+        let mut made_ready = false;
+        for sprite in sprites {
+            let key = Key::of(sprite);
+            let visible = sprite.visible() && instances.len() < MOST;
+            if !self.printed.contains_key(&key) {
+                if !visible && made_ready {
+                    continue;
+                }
+                made_ready |= !visible;
+                let printed = self.print(canvas, &key);
+                self.printed.insert(key.clone(), (self.frame, printed));
             }
-            let Some(Some(block)) = self.blocks.get_mut(&key) else {
+            let Some((used, printed)) = self.printed.get_mut(&key) else {
                 continue;
             };
-            block.used = self.frame;
-            if text.colour[3] > 0.0 {
-                let [width, height] = block.size;
-                // On whole pixels, so letters stay sharp.
-                let x = (text.centre[0] - width / 2.0).round();
-                let y = (text.centre[1] - height / 2.0).round();
-                instances.push(Instance {
-                    place: [x, y, width, height],
-                    colour: text.colour,
-                });
+            *used = self.frame;
+            if let Some(printed) = printed
+                && visible
+            {
+                instances.push(place(sprite, printed));
                 keys.push(key);
             }
         }
         let oldest = self.frame.saturating_sub(FORGET_AFTER);
-        self.blocks
-            .retain(|_, block| block.as_ref().is_some_and(|block| block.used >= oldest));
+        self.printed.retain(|_, (used, _)| *used >= oldest);
         if instances.is_empty() {
             return;
         }
 
+        let queue = canvas.queue;
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
-        let viewport = [size[0], size[1], 0.0, 0.0];
+        let viewport = [canvas.size[0], canvas.size[1], 0.0, 0.0];
         queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("text"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bindings, &[]);
-        pass.set_vertex_buffer(0, self.instances.slice(..));
-        for (index, key) in (0u32..).zip(&keys) {
-            if let Some(Some(block)) = self.blocks.get(key) {
-                pass.set_bind_group(1, &block.texture, &[]);
-                pass.draw(0..4, index..index + 1);
-            }
-        }
-        drop(pass);
-        queue.submit([encoder.finish()]);
-    }
-
-    /// Shapes text and draws it into a texture. `None` if there is nothing to see.
-    fn make(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &Key) -> Option<Block> {
-        let size = key.size.max(1) as f32;
-        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, size * LINE_HEIGHT));
-        buffer.set_size(Some(key.max_width as f32), None);
-        let attributes = Attrs::new()
-            .family(Family::Name("Segoe UI"))
-            .weight(Weight::SEMIBOLD);
-        buffer.set_text(
-            &key.text,
-            &attributes,
-            Shaping::Advanced,
-            Some(Align::Center),
-        );
-        buffer.shape_until_scroll(&mut self.fonts, false);
-
-        // Marks can reach outside their line, so leave some room all round.
-        let margin = (size * 0.4).ceil();
-        let bottom = buffer
-            .layout_runs()
-            .map(|run| run.line_top + run.line_height);
-        let limit = device.limits().max_texture_dimension_2d as f32;
-        let width = (key.max_width as f32 + 2.0 * margin).min(limit) as usize;
-        let height = (bottom.fold(0.0, f32::max) + 2.0 * margin).min(limit) as usize;
-        let mut pixels = vec![0u8; width * height];
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs {
-                let glyph = glyph.physical((margin, margin + run.line_y), 1.0);
-                let image = self.glyphs.get_image(&mut self.fonts, glyph.cache_key);
-                let Some(image) = image else { continue };
-                let step = match image.content {
-                    SwashContent::Mask => 1,
-                    SwashContent::Color | SwashContent::SubpixelMask => 4,
-                };
-                let left = glyph.x + image.placement.left;
-                let top = glyph.y - image.placement.top;
-                let across = image.placement.width as usize;
-                for (i, pixel) in image.data.chunks_exact(step).enumerate() {
-                    let x = left + (i % across) as i32;
-                    let y = top + (i / across) as i32;
-                    if (0..width as i32).contains(&x) && (0..height as i32).contains(&y) {
-                        let slot = &mut pixels[y as usize * width + x as usize];
-                        *slot = slot.saturating_add(pixel[step - 1]);
-                    }
+        canvas.pass("text", None, |pass| {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.set_vertex_buffer(0, self.instances.slice(..));
+            for (index, key) in (0u32..).zip(&keys) {
+                if let Some((_, Some(printed))) = self.printed.get(key) {
+                    pass.set_bind_group(1, &printed.texture, &[]);
+                    pass.draw(0..4, index..index + 1);
                 }
             }
-        }
-        // Large glyphs add up, and each line is only drawn into a texture once.
-        self.glyphs.image_cache.clear();
-        if pixels.iter().all(|pixel| *pixel == 0) {
-            return None;
-        }
+        });
+    }
 
-        let extent = wgpu::Extent3d {
-            width: width as u32,
-            height: height as u32,
-            depth_or_array_layers: 1,
-        };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("text"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        queue.write_texture(
-            texture.as_image_copy(),
-            &pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width as u32),
-                rows_per_image: None,
-            },
-            extent,
-        );
-        let view = texture.create_view(&Default::default());
-        let texture = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("text block"),
+    fn print(&mut self, canvas: &Canvas, key: &Key) -> Option<Printed> {
+        let limit = canvas.device.limits().max_texture_dimension_2d as usize;
+        let wrap = (key.wrap > 0).then_some(key.wrap as f32);
+        let picture = self
+            .fonts
+            .draw(&key.text, key.face, key.size as f32, wrap, limit)?;
+        let (halo, size) = halo(&picture, key.size as f32);
+        let letters = upload(canvas, &picture.ink, [picture.width, picture.height]);
+        let halo = upload(canvas, &halo, size);
+        let texture = canvas.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("printed text"),
             layout: &self.pipeline.get_bind_group_layout(1),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&letters),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&halo),
+                },
+            ],
         });
-        Some(Block {
+        Some(Printed {
             texture,
-            size: [width as f32, height as f32],
-            used: self.frame,
+            size: [picture.width as f32, picture.height as f32],
+            origin: picture.origin,
+            advance: picture.advance,
         })
     }
+}
+
+fn place(sprite: &Sprite, printed: &Printed) -> Instance {
+    let [width, height] = printed.size;
+    // The pivot, in the picture.
+    let (pivot, at) = match sprite.anchor {
+        Anchor::Centre => {
+            // On whole pixels, so small letters stay sharp.
+            let at = [
+                (sprite.at[0] - width / 2.0).round() + width / 2.0,
+                (sprite.at[1] - height / 2.0).round() + height / 2.0,
+            ];
+            ([width / 2.0, height / 2.0], at)
+        }
+        Anchor::Baseline => {
+            let middle = [printed.advance / 2.0, -0.3 * sprite.size];
+            let pivot = [printed.origin[0] + middle[0], printed.origin[1] + middle[1]];
+            (pivot, [sprite.at[0] + middle[0], sprite.at[1] + middle[1]])
+        }
+    };
+    let start = printed.origin[0] / width;
+    let end = (printed.origin[0] + printed.advance) / width;
+    Instance {
+        place: [-pivot[0], -pivot[1], width, height],
+        turn: [at[0], at[1], sprite.scale, sprite.angle],
+        rest: sprite.rest,
+        ink: sprite.ink,
+        hot: sprite.hot,
+        halo: sprite.halo,
+        burn: [
+            sprite.lit.clamp(0.0, 1.0),
+            sprite.soft.max(0.001),
+            sprite.dissolve.clamp(0.0, 1.0),
+            sprite.size,
+        ],
+        span: if sprite.right_to_left {
+            [end, start]
+        } else {
+            [start, end]
+        },
+    }
+}
+
+/// A small, soft copy of the letters.
+fn halo(picture: &Picture, size: f32) -> (Vec<u8>, [usize; 2]) {
+    let width = picture.width.div_ceil(HALO_SHRINK);
+    let height = picture.height.div_ceil(HALO_SHRINK);
+    let mut small = vec![0.0f32; width * height];
+    for (y, row) in picture.ink.chunks(picture.width).enumerate() {
+        for (x, pixel) in row.iter().enumerate() {
+            small[y / HALO_SHRINK * width + x / HALO_SHRINK] += *pixel as f32;
+        }
+    }
+    let reach = (size * 0.08 / HALO_SHRINK as f32).round().max(1.0) as usize;
+    let mut other = vec![0.0; small.len()];
+    // Three box blurs one after another look like a proper soft one.
+    for _ in 0..3 {
+        for y in 0..height {
+            blur(&small, &mut other, y * width, 1, width, reach);
+        }
+        for x in 0..width {
+            blur(&other, &mut small, x, width, height, reach);
+        }
+    }
+    let whole = (HALO_SHRINK * HALO_SHRINK) as f32;
+    let bytes = small.iter().map(|sum| (sum / whole * 1.6).min(255.0) as u8);
+    (bytes.collect(), [width, height])
+}
+
+/// Averages each of `count` values with those up to `reach` away.
+fn blur(from: &[f32], to: &mut [f32], start: usize, step: usize, count: usize, reach: usize) {
+    let value = |i: usize| from.get(start + i * step).copied().unwrap_or(0.0);
+    let mut sum: f32 = (0..reach.min(count)).map(value).sum();
+    for i in 0..count {
+        if i + reach < count {
+            sum += value(i + reach);
+        }
+        if i > reach {
+            sum -= value(i - reach - 1);
+        }
+        to[start + i * step] = sum.max(0.0) / (2 * reach + 1) as f32;
+    }
+}
+
+fn upload(canvas: &Canvas, pixels: &[u8], [width, height]: [usize; 2]) -> wgpu::TextureView {
+    let extent = wgpu::Extent3d {
+        width: width as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+    };
+    let texture = canvas.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("text"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    canvas.queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width as u32),
+            rows_per_image: None,
+        },
+        extent,
+    );
+    texture.create_view(&Default::default())
 }

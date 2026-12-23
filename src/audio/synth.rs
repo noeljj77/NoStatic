@@ -63,7 +63,7 @@ pub fn mix(track: &mut [f32], other: &[f32], gain: f32) {
     }
 }
 
-pub const SONG_SECONDS: f32 = 24.0;
+pub const SONG_SECONDS: f32 = 44.0;
 pub const SONG_BPM: f32 = 112.0;
 
 /// A small original track: a quiet chord intro, a full section, then silence.
@@ -76,7 +76,7 @@ pub fn song(rate: u32) -> Vec<f32> {
     ];
     let beat = 60.0 / SONG_BPM;
     let full_from = beat * 16.0;
-    let end = beat * 40.0;
+    let end = beat * 78.0;
     let mut state = 0x1234_5678;
     render(rate, SONG_SECONDS, |t| {
         if t >= end {
