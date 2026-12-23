@@ -4,6 +4,7 @@
 pub mod app;
 pub mod audio;
 pub mod demo;
+pub mod lyrics;
 pub mod render;
 pub mod scenes;
 pub mod stats;
