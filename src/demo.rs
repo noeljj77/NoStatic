@@ -66,5 +66,13 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
             save("plain")?;
         }
     }
-    Ok(())
+
+    // How it looks before any song has started.
+    let size = SIZE.map(|side| side as f32);
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let quads = [ui::pulse(0.5, size)];
+    renderer.draw(device, queue, &target.view, size, plain::BACKGROUND, &quads);
+    let waiting = ui::waiting(false, true, None).map(|reason| ui::line(reason, 1.0, size));
+    text.draw(device, queue, &target.view, size, waiting.as_slice());
+    target.save(&gpu, &folder.join("waiting.png"))
 }

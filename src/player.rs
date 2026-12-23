@@ -107,6 +107,10 @@ impl Player {
         self.song.as_ref()
     }
 
+    pub fn status(&self) -> Option<&Status> {
+        self.status.as_ref()
+    }
+
     pub fn position(&self) -> Option<f64> {
         self.tracker.position(self.now())
     }

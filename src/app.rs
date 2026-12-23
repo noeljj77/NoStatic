@@ -13,7 +13,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio::AudioFrame;
 use crate::audio::capture::Capture;
-use crate::lyrics::finder::{Places, Status};
+use crate::lyrics::finder::Places;
 use crate::lyrics::lrclib::Lrclib;
 use crate::lyrics::source::Source;
 use crate::player::{Event, Player};
@@ -30,6 +30,9 @@ use crate::ui::{self, Notice};
 const HIDE_POINTER_AFTER: Duration = Duration::from_secs(2);
 /// How long to wait before trying again when Windows has no frame to give.
 const RETRY: Duration = Duration::from_millis(100);
+
+/// Time to notice a song that is already playing, before saying there isn't one.
+const SETTLE_SECONDS: f32 = 1.0;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -249,12 +252,8 @@ impl View {
         for event in self.player.update() {
             let text = match event {
                 Event::SongStarted(song) => format!("{}\n{}", song.title, song.artist),
-                Event::Lyrics(Status::Looking | Status::Found(_)) => continue,
-                Event::Lyrics(Status::PlainOnly) => "These lyrics have no timing".into(),
-                Event::Lyrics(Status::Instrumental) => "Instrumental".into(),
-                Event::Lyrics(Status::NotFound) => "No lyrics found".into(),
-                Event::Lyrics(Status::Unreachable) => "Can't look for lyrics right now".into(),
-                Event::Lyrics(Status::OfflineOnly) => "No lyrics on this PC".into(),
+                // `ui::waiting` keeps these on screen for as long as they are true.
+                Event::Lyrics(_) => continue,
             };
             self.notice.show(text, self.time());
         }
@@ -312,14 +311,21 @@ impl View {
             self.quads
                 .draw(device, queue, &target, size, debug::BACKGROUND, quads);
         } else {
+            let pulse = input.line.is_none();
+            let pulse = pulse.then(|| ui::pulse(self.audio.loudness, size));
+            let quads = pulse.as_slice();
             self.quads
-                .draw(device, queue, &target, size, plain::BACKGROUND, &[]);
+                .draw(device, queue, &target, size, plain::BACKGROUND, quads);
             texts.extend_from_slice(self.plain.draw(&input, size));
             if self.player.needs_tap() {
                 let hint = "Press space when the first line starts";
                 texts.push(ui::line(hint, 1.0, size));
-            } else {
-                texts.extend(self.notice.draw(time, size));
+            } else if let Some(notice) = self.notice.draw(time, size) {
+                texts.push(notice);
+            } else if time > SETTLE_SECONDS {
+                let (song, silent) = (self.player.song().is_some(), self.audio.silent);
+                let reason = ui::waiting(song, silent, self.player.status());
+                texts.extend(reason.map(|reason| ui::line(reason, 1.0, size)));
             }
         }
         self.text.draw(device, queue, &target, size, &texts);
