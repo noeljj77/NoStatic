@@ -7,4 +7,5 @@ pub mod demo;
 pub mod lyrics;
 pub mod render;
 pub mod scenes;
+pub mod session;
 pub mod stats;
