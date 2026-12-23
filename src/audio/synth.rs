@@ -64,17 +64,17 @@ pub fn mix(track: &mut [f32], other: &[f32], gain: f32) {
 }
 
 pub const SONG_SECONDS: f32 = 24.0;
+pub const SONG_BPM: f32 = 112.0;
 
 /// A small original track: a quiet chord intro, a full section, then silence.
 pub fn song(rate: u32) -> Vec<f32> {
-    const BPM: f32 = 112.0;
     const CHORDS: [[f32; 3]; 4] = [
         [220.0, 261.6, 329.6],
         [174.6, 220.0, 261.6],
         [130.8, 196.0, 329.6],
         [196.0, 246.9, 293.7],
     ];
-    let beat = 60.0 / BPM;
+    let beat = 60.0 / SONG_BPM;
     let full_from = beat * 16.0;
     let end = beat * 40.0;
     let mut state = 0x1234_5678;
@@ -89,7 +89,7 @@ pub fn song(rate: u32) -> Vec<f32> {
         let pad: f32 = chord.iter().map(|hz| (TAU * hz * t).sin()).sum();
         let mut out = 0.05 * pad * swell;
         if t >= full_from {
-            let age = since_beat(t, BPM);
+            let age = since_beat(t, SONG_BPM);
             out += 0.55 * kick(age);
             out += 0.12 * (TAU * chord[0] / 2.0 * t).sin() * (age / 0.1).min(1.0);
             let hat_age = (t + beat / 2.0) % beat;

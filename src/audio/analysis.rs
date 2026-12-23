@@ -20,6 +20,8 @@ const SILENCE: f32 = 3e-5;
 const SILENT_AFTER_SECONDS: f32 = 1.0;
 /// Beats are found in this many bands, evenly spaced to the ear.
 const BEAT_BANDS: usize = 24;
+/// A rise only counts above the loudest of this many updates (100 ms).
+const LOOK_BACK: usize = 8;
 
 const RISE_SECONDS: f32 = 0.01;
 const FALL_SECONDS: f32 = 0.2;
@@ -129,8 +131,8 @@ pub struct Analyser {
     /// A shorter window, so beats are noticed sooner.
     beats: Spectrum,
     detector: BeatDetector,
-    /// Band levels from the last two updates, newest first.
-    previous_bands: [[f32; 2]; BEAT_BANDS],
+    /// Band levels from the last few updates, newest first.
+    previous_bands: [[f32; LOOK_BACK]; BEAT_BANDS],
     gains: [AutoGain; 3],
     loudness_gain: AutoGain,
     energy_gain: AutoGain,
@@ -151,7 +153,7 @@ impl Analyser {
             levels: Spectrum::new(&mut planner, long, sample_rate),
             beats: Spectrum::new(&mut planner, long / 2, sample_rate),
             detector: BeatDetector::new(UPDATES_PER_SECOND as f32),
-            previous_bands: [[0.0; 2]; BEAT_BANDS],
+            previous_bands: [[0.0; LOOK_BACK]; BEAT_BANDS],
             gains: std::array::from_fn(|_| AutoGain::new(10.0)),
             loudness_gain: AutoGain::new(10.0),
             energy_gain: AutoGain::new(45.0),
@@ -219,8 +221,11 @@ impl Analyser {
         self.frame
     }
 
-    /// How much the energy rose, averaged over all bands. It looks back two
-    /// updates, because a hit that lands between two would look half as strong.
+    /// How much the energy rose, averaged over all bands. Comparing with a recent
+    /// peak ignores the wobble of two low notes playing together. The newest
+    /// update is skipped, because a hit that lands between two updates would
+    /// otherwise look half as strong. Low bands count for most, so hi-hats don't
+    /// drown out the kick.
     fn rise(&mut self) -> f32 {
         let (low, high) = (BASS_HZ.0, HIGHS_HZ.1);
         let edge = |i: usize| low * (high / low).powf(i as f32 / BEAT_BANDS as f32);
@@ -229,8 +234,11 @@ impl Analyser {
         for (i, previous) in self.previous_bands.iter_mut().enumerate() {
             let level = self.beats.level((edge(i), edge(i + 1)));
             let level = (1.0 + 10.0 * level / reference).ln();
-            total += (level - previous[1]).max(0.0);
-            *previous = [level, previous[0]];
+            let recent = previous[1..].iter().copied().fold(0.0, f32::max);
+            let weight = 2.0 * (1.0 - i as f32 / BEAT_BANDS as f32).powi(2) + 0.2;
+            total += weight * (level - recent).max(0.0);
+            previous.rotate_right(1);
+            previous[0] = level;
         }
         total / BEAT_BANDS as f32
     }
@@ -289,6 +297,19 @@ mod tests {
             synth::mix(&mut track, &synth::tone(RATE, 277.2, 12.0), 0.2);
             assert_beats(&track, RATE, bpm, &format!("{bpm} bpm with chord"));
         }
+    }
+
+    #[test]
+    fn finds_the_kicks_in_a_full_song() {
+        let found = beat_times(&analyse(&synth::song(RATE), RATE));
+        let beat = 60.0 / synth::SONG_BPM;
+        let kicks = (16..40).map(|i| i as f32 * beat);
+        for kick in kicks {
+            let hit = found.iter().any(|t| (-0.001..0.04).contains(&(t - kick)));
+            assert!(hit, "missed the kick at {kick}s: {found:?}");
+        }
+        let full: Vec<_> = found.iter().filter(|t| **t > 16.0 * beat - 0.01).collect();
+        assert_eq!(full.len(), 24, "beats that aren't kicks: {full:?}");
     }
 
     #[test]

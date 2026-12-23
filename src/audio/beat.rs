@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 const HISTORY_SECONDS: f32 = 1.2;
 const MIN_GAP_SECONDS: f32 = 0.2;
 /// How far above its recent average a rise must be, in standard deviations.
-const SENSITIVITY: f32 = 1.8;
+const SENSITIVITY: f32 = 1.3;
 /// Rises smaller than this are never beats, however quiet the recent past.
-const FLOOR: f32 = 0.08;
+const FLOOR: f32 = 0.06;
 
 /// Picks beats out of a stream of "how much did the energy just rise" values.
 pub struct BeatDetector {

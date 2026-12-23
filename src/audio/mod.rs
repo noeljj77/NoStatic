@@ -24,3 +24,13 @@ pub struct AudioFrame {
     /// True after the sound has been silent for a while.
     pub silent: bool,
 }
+
+impl AudioFrame {
+    /// Moves on to a newer frame without losing a beat between the two.
+    pub fn then(self, newer: AudioFrame) -> AudioFrame {
+        AudioFrame {
+            onset: self.onset || newer.onset,
+            ..newer
+        }
+    }
+}
