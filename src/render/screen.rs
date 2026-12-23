@@ -47,8 +47,8 @@ impl Screen {
                 matches!(format, Bgra8Unorm | Rgba8Unorm)
             })
             .ok_or("this graphics card has no ordinary colours for the window")?;
-        // Finished pictures are copied in by the flash limiter.
-        config.usage |= wgpu::TextureUsages::COPY_DST;
+        // The flash limiter blends in real light.
+        config.view_formats = vec![config.format.add_srgb_suffix()];
         config.present_mode = if uncapped {
             wgpu::PresentMode::AutoNoVsync
         } else {

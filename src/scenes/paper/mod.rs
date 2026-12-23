@@ -19,9 +19,9 @@ use crate::styles::{Performer, with};
 const PALE: f32 = 0.10;
 /// How strong they are the rest of the time.
 const FULL: f32 = 0.9;
-const RIPPLES: usize = 6;
+const RIPPLES: usize = 4;
 /// Ripples have faded away after this long.
-const RIPPLE_SECONDS: f32 = 3.0;
+const RIPPLE_SECONDS: f32 = 2.0;
 /// Seconds for one song's colours to become the next one's.
 const REPAINT_SECONDS: f32 = 2.0;
 

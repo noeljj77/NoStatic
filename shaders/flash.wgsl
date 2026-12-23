@@ -167,14 +167,21 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     return vec4f(corner * 4.0 - 1.0, 0.0, 1.0);
 }
 
+// The same picture goes to the screen and into memory for the next frame.
+struct Shown {
+    @location(0) screen: vec4f,
+    @location(1) kept: vec4f,
+}
+
 @fragment
-fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+fn fragment(@builtin(position) position: vec4f) -> Shown {
     let new_colour = textureLoad(wanted, vec2i(position.xy), 0).rgb;
     let at = position.xy / vec2f(textureDimensions(wanted));
     let amount = textureSampleLevel(spread, smooth_sampler, at, 0.0).r;
     if amount >= 1.0 {
-        return vec4f(new_colour, 1.0);
+        return Shown(vec4f(new_colour, 1.0), vec4f(new_colour, 1.0));
     }
     let old_colour = textureSampleLevel(shown, smooth_sampler, at, 0.0).rgb;
-    return vec4f(mix(old_colour, new_colour, amount), 1.0);
+    let colour = vec4f(mix(old_colour, new_colour, amount), 1.0);
+    return Shown(colour, colour);
 }

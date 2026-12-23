@@ -89,7 +89,7 @@ impl FlashLimiter {
                 module: &shader,
                 entry_point: Some("fragment"),
                 compilation_options: Default::default(),
-                targets: &[Some(format.add_srgb_suffix().into())],
+                targets: &[(); 2].map(|_| Some(format.add_srgb_suffix().into())),
             }),
             multiview_mask: None,
             cache: None,
@@ -150,7 +150,8 @@ impl FlashLimiter {
         self.pictures = pictures;
     }
 
-    /// Puts the canvas onto `screen`, which must be the same size, as far as is
+    /// Puts the canvas onto `screen`, which must be the same size and allow sRGB
+    /// views, as far as is
     /// safe. `seconds` is the time since the last picture.
     pub fn show(
         &mut self,
@@ -213,29 +214,27 @@ impl FlashLimiter {
             pass.dispatch_workgroups(GRID[0] / 8, GRID[1] / 4, 1);
         }
         drop(pass);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("flash limiter"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &next,
+        let screen = light(screen);
+        let target = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
                 },
-            })],
+            })
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("flash limiter"),
+            color_attachments: &[target(&screen), target(&next)],
             ..Default::default()
         });
         pass.set_pipeline(&self.show);
         pass.set_bind_group(0, &show, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        let picture = &self.pictures.next;
-        encoder.copy_texture_to_texture(
-            picture.as_image_copy(),
-            screen.as_image_copy(),
-            picture.size(),
-        );
         queue.submit([encoder.finish()]);
         std::mem::swap(&mut self.pictures.shown, &mut self.pictures.next);
         if self.pictures.next.size() != self.pictures.shown.size() {

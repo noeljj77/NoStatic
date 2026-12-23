@@ -7,7 +7,7 @@ struct Scene {
     paper: vec4f,
     shapes: array<vec4f, 3>, // x, y, radius, strength
     inks: array<vec4f, 3>,
-    ripples: array<vec4f, 6>, // x, y, age, strength
+    ripples: array<vec4f, 4>, // x, y, age, strength
     light: vec4f, // direction x and y, bend, unused
 }
 
@@ -17,7 +17,7 @@ struct Scene {
 
 const RIPPLE_SPEED = 0.42;
 const RIPPLE_WIDTH = 0.085;
-const RIPPLE_SECONDS = 3.0;
+const RIPPLE_SECONDS = 2.0;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -35,7 +35,7 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
 
     // Which way the sheet leans here.
     var slope = (broad.zw * 2.0 - 1.0) * 0.38;
-    for (var i = 0u; i < 6u; i++) {
+    for (var i = 0u; i < 4u; i++) {
         let ripple = scene.ripples[i];
         if ripple.z >= RIPPLE_SECONDS || ripple.w <= 0.0 {
             continue;
