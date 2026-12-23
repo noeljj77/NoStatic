@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+realfft = "3.5"
 
 [profile.dev.package."*"]
 opt-level = 2
