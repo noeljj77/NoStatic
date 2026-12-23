@@ -9,7 +9,6 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub struct Offscreen {
     texture: wgpu::Texture,
-    pub view: wgpu::TextureView,
     width: u32,
     height: u32,
 }
@@ -27,20 +26,23 @@ impl Offscreen {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let view = texture.create_view(&Default::default());
         Self {
             texture,
-            view,
             width,
             height,
         }
     }
 
-    pub fn save(&self, gpu: &Gpu, path: &Path) -> Result<(), Error> {
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+
+    /// The picture, four bytes for each pixel.
+    pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, Error> {
         let row = self.width * 4;
         let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -74,10 +76,14 @@ impl Offscreen {
         for line in mapped.chunks(padded as usize) {
             pixels.extend_from_slice(&line[..row as usize]);
         }
+        Ok(pixels)
+    }
+
+    pub fn save(&self, gpu: &Gpu, path: &Path) -> Result<(), Error> {
         let mut encoder = png::Encoder::new(File::create(path)?, self.width, self.height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&pixels)?;
+        encoder.write_header()?.write_image_data(&self.read(gpu)?)?;
         Ok(())
     }
 }

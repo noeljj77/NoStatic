@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::audio::analysis::Analyser;
 use crate::audio::{AudioFrame, synth};
 use crate::lyrics::{lrc, timing};
+use crate::render::flash::FlashLimiter;
 use crate::render::gpu::{self, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
 use crate::render::quads::QuadRenderer;
@@ -26,6 +27,8 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
     std::fs::create_dir_all(folder)?;
     let gpu = Gpu::open(gpu::instance(), None, preference)?;
     let target = Offscreen::new(&gpu.device, SIZE[0], SIZE[1]);
+    let mut limiter = FlashLimiter::new(&gpu.device, offscreen::FORMAT, SIZE);
+    let canvas = limiter.canvas();
     let mut renderer = QuadRenderer::new(&gpu.device, offscreen::FORMAT);
     let mut text = TextRenderer::new(&gpu.device, offscreen::FORMAT);
     let mut scene = DebugScene::default();
@@ -55,15 +58,16 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
         texts.push(ui::line("Paper Boats\nNoStatic Demo", 1.0, size));
         if save_at.next_if(|at| time >= **at).is_some() {
             let (device, queue) = (&gpu.device, &gpu.queue);
-            let save = |name: &str| {
+            let mut save = |name: &str| {
                 let path = folder.join(format!("{name}-{time:05.2}s.png"));
                 println!("Saved {}", path.display());
+                limiter.show(device, queue, 1.0, target.texture());
                 target.save(&gpu, &path)
             };
-            renderer.draw(device, queue, &target.view, size, debug::BACKGROUND, quads);
+            renderer.draw(device, queue, &canvas, size, debug::BACKGROUND, quads);
             save("debug")?;
-            renderer.draw(device, queue, &target.view, size, plain::BACKGROUND, &[]);
-            text.draw(device, queue, &target.view, size, &texts);
+            renderer.draw(device, queue, &canvas, size, plain::BACKGROUND, &[]);
+            text.draw(device, queue, &canvas, size, &texts);
             save("plain")?;
         }
     }
@@ -72,8 +76,9 @@ pub fn run(folder: &Path, preference: Preference) -> Result<(), Error> {
     let size = SIZE.map(|side| side as f32);
     let (device, queue) = (&gpu.device, &gpu.queue);
     let quads = [ui::pulse(0.5, size)];
-    renderer.draw(device, queue, &target.view, size, plain::BACKGROUND, &quads);
+    renderer.draw(device, queue, &canvas, size, plain::BACKGROUND, &quads);
     let waiting = ui::waiting(false, true, None).map(|reason| ui::line(reason, 1.0, size));
-    text.draw(device, queue, &target.view, size, waiting.as_slice());
+    text.draw(device, queue, &canvas, size, waiting.as_slice());
+    limiter.show(device, queue, 1.0, target.texture());
     target.save(&gpu, &folder.join("waiting.png"))
 }

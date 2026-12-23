@@ -296,7 +296,7 @@ impl View {
         let size = self.screen.size().map(|side| side as f32);
         let gpu = &self.screen.gpu;
         let (device, queue) = (&gpu.device, &gpu.queue);
-        let target = frame.texture.create_view(&Default::default());
+        let target = self.screen.canvas();
         let mut texts = Vec::new();
         if self.show_debug {
             let mut notes = self.stats.notes();
@@ -329,9 +329,9 @@ impl View {
             }
         }
         self.text.draw(device, queue, &target, size, &texts);
-        let work = working.elapsed();
-        gpu.queue.present(frame);
-        self.stats.frame(work, self.heard_at.map(|at| at.elapsed()));
+        self.screen.present(frame);
+        self.stats
+            .frame(working.elapsed(), self.heard_at.map(|at| at.elapsed()));
         Ok(())
     }
 

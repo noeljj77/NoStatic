@@ -1,5 +1,6 @@
 //! Everything that talks to the GPU.
 
+pub mod flash;
 pub mod gpu;
 pub mod offscreen;
 pub mod quads;
