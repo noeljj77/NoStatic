@@ -8,7 +8,7 @@ struct Scene {
     shapes: array<vec4f, 3>, // x, y, radius, strength
     inks: array<vec4f, 3>,
     ripples: array<vec4f, 4>, // x, y, age, strength
-    light: vec4f, // direction x and y, bend, unused
+    light: vec4f, // direction x and y, bend, detail
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -31,7 +31,7 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let at = (position.xy - 0.5 * scene.size) / scene.size.y;
     let broad = textureSampleLevel(sheet, smooth_sampler, position.xy / scene.size.y * vec2f(0.5625, 1.0), 0.0);
     // The grain stays the same size on every screen.
-    let fine = textureSampleLevel(sheet, smooth_sampler, position.xy / vec2f(960.0, 540.0), 0.0);
+    let fine = textureSampleLevel(sheet, smooth_sampler, position.xy / scene.light.w / vec2f(960.0, 540.0), 0.0);
 
     // Which way the sheet leans here.
     var slope = (broad.zw * 2.0 - 1.0) * 0.38;

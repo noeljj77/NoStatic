@@ -23,6 +23,7 @@ struct Show {
     picture: Offscreen,
     text: TextRenderer,
     size: [u32; 2],
+    detail: f32,
 }
 
 impl Show {
@@ -34,6 +35,7 @@ impl Show {
             text: TextRenderer::new(&gpu.device, FORMAT),
             gpu,
             size: SIZE,
+            detail: 1.0,
         }
     }
 
@@ -59,6 +61,7 @@ impl Show {
             queue,
             view: &self.limiter.canvas(),
             size: self.size.map(|side| side as f32),
+            detail: self.detail,
         };
         scene.draw(input, &canvas, &mut self.text);
         self.limiter
@@ -168,6 +171,24 @@ fn calm_mode_hardly_changes_the_picture_in_time_with_the_music() {
         let frames: Vec<_> = (0..FPS * SECONDS).map(frame).collect();
         let flashes = most_flashes(&frames, light, 0.05);
         assert!(flashes <= 1.0, "{}: {flashes} flashes", scene.name());
+    });
+}
+
+/// Nobody should see it when the detail changes on a slow graphics card.
+#[test]
+fn less_detail_looks_almost_the_same() {
+    at_once(SCENES, |make| {
+        let script = Script::new();
+        let [full, less] = [1.0, 0.5].map(|detail| {
+            let mut show = Show::new();
+            show.detail = detail;
+            let mut scene = show.scene(make);
+            let frame = |index| show.frame(&mut *scene, &harsh_input(index, &script), FRAME);
+            (0..FPS).map(frame).last().unwrap()
+        });
+        let differences = full.iter().zip(&less).map(|(a, b)| a.abs_diff(*b) as f32);
+        let average = differences.sum::<f32>() / full.len() as f32;
+        assert!(average < 2.0, "{average}");
     });
 }
 

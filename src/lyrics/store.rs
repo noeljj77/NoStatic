@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::choose::Answer;
 use super::matching::{Song, same_artist, same_title};
+use super::source::Record;
 use super::{Lyrics, lrc};
 
 /// Anything but timed lyrics is asked for again after this long.
@@ -91,6 +92,10 @@ impl Cache {
     }
 
     pub fn put(&self, song: &Song, answer: &Answer) -> std::io::Result<()> {
+        self.write(&self.path(song), song, answer)
+    }
+
+    fn write(&self, path: &Path, song: &Song, answer: &Answer) -> std::io::Result<()> {
         let entry = Entry {
             asked_at: unix_now(),
             rules: RULES,
@@ -100,10 +105,40 @@ impl Cache {
         };
         fs::create_dir_all(&self.folder)?;
         // Written in full, then renamed, so a crash can't leave half a file.
-        let path = self.path(song);
         let partial = path.with_extension("partial");
         fs::write(&partial, serde_json::to_vec(&entry)?)?;
         fs::rename(partial, path)
+    }
+
+    /// The lyrics the user chose for a song.
+    pub fn chosen(&self, song: &Song) -> Option<Record> {
+        let entry: Entry = serde_json::from_slice(&fs::read(self.chosen_path(song)).ok()?).ok()?;
+        match entry.answer {
+            Answer::Synced(record) if entry.title == song.title && entry.artist == song.artist => {
+                Some(*record)
+            }
+            _ => None,
+        }
+    }
+
+    /// Keeps the user's choice, or forgets it.
+    pub fn choose(&self, song: &Song, record: Option<Record>) -> std::io::Result<()> {
+        let path = self.chosen_path(song);
+        match record {
+            Some(record) => self.write(&path, song, &Answer::Synced(Box::new(record))),
+            None => fs::remove_file(path),
+        }
+    }
+
+    /// Players don't always give the same length, so a choice is kept without it.
+    fn chosen_path(&self, song: &Song) -> PathBuf {
+        let duration = None;
+        let song = Song {
+            duration,
+            ..song.clone()
+        };
+        let name = format!("chosen-{:016x}.json", song_id(&song));
+        self.folder.join(name)
     }
 
     fn path(&self, song: &Song) -> PathBuf {
@@ -179,6 +214,27 @@ mod tests {
             "name"
         );
         assert_eq!(from_folder(&folder.0.join("missing"), &song()), None);
+    }
+
+    #[test]
+    fn a_choice_is_kept_whatever_length_the_player_gives() {
+        let folder = Folder::new("chosen");
+        let cache = Cache::new(folder.0.clone());
+        assert_eq!(cache.chosen(&song()), None);
+        let record = Record {
+            synced_lyrics: Some("[00:01.00]rain".into()),
+            ..Record::default()
+        };
+        cache.choose(&song(), Some(record.clone())).unwrap();
+        let shorter = Song {
+            duration: Some(174.0),
+            ..song()
+        };
+        assert_eq!(cache.chosen(&shorter), Some(record));
+        // It isn't an answer from the service.
+        assert_eq!(cache.get(&song()), None);
+        cache.choose(&song(), None).unwrap();
+        assert_eq!(cache.chosen(&song()), None);
     }
 
     #[test]

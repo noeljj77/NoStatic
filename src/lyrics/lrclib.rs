@@ -101,6 +101,11 @@ impl Source for Lrclib {
         let body = self.request("/api/search", &query)?;
         body.map_or(Ok(Vec::new()), |body| read(&body))
     }
+
+    fn any(&mut self, words: &str) -> Result<Vec<Record>, Failure> {
+        let body = self.request("/api/search", &[("q", words)])?;
+        body.map_or(Ok(Vec::new()), |body| read(&body))
+    }
 }
 
 /// These use a fake server on this PC. The real service is never called.
@@ -168,6 +173,17 @@ mod tests {
             request.contains("github.com/noeljj77/NoStatic"),
             "{request}"
         );
+    }
+
+    #[test]
+    fn searches_with_any_words() {
+        let body = r#"[{"trackName":"Paper Boats","artistName":"A"}]"#;
+        let (address, requests) = server(vec![answer("200 OK", "", body)]);
+        let records = Lrclib::at(&address, TIMEOUT).any("paper & a").unwrap();
+        assert_eq!(records[0].track_name, "Paper Boats");
+        let request = &requests.join().unwrap()[0];
+        assert!(request.contains("/api/search?q=paper"), "{request}");
+        assert!(request.contains("%26"), "{request}");
     }
 
     #[test]

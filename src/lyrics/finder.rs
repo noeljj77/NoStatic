@@ -95,11 +95,16 @@ impl Worker {
 
     /// Answers for one song. Returns a newer song if one interrupted it.
     fn handle(&mut self, song: &Song) -> Result<Option<Song>, Closed> {
+        let cache = self.places.cache.clone().map(Cache::new);
+        // The user's own choice comes before everything else.
+        let chosen = cache.as_ref().and_then(|cache| cache.chosen(song));
+        if let Some(lyrics) = chosen.as_ref().and_then(choose::synced) {
+            return self.send(song, Status::Found(lyrics)).map(|()| None);
+        }
         let folder = self.places.folder.as_ref();
         if let Some(lyrics) = folder.and_then(|folder| from_folder(folder, song)) {
             return self.send(song, Status::Found(lyrics)).map(|()| None);
         }
-        let cache = self.places.cache.clone().map(Cache::new);
         if let Some(answer) = cache.as_ref().and_then(|cache| cache.get(song)) {
             return self.send(song, status(&answer)).map(|()| None);
         }

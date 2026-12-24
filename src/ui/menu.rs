@@ -5,11 +5,11 @@ use crate::render::fonts::Face;
 use crate::render::quads::Quad;
 use crate::render::text::{Anchor, Sprite};
 
-const INK: [f32; 3] = [0.937, 0.925, 0.894];
+pub(super) const INK: [f32; 3] = [0.937, 0.925, 0.894];
 
 /// At the bottom of the settings.
-pub const NOTES: &str = "Only the title, artist, album and length of a song ever leave this PC, \
-    to look for its lyrics on LRCLIB.\n↑ ↓ to move, ← → to change, S to close";
+pub const NOTES: &str = "Only a song's title, artist, album and length, and what you search for, \
+    ever leave this PC, to look for lyrics on LRCLIB.\n↑ ↓ to move, ← → to change, S to close";
 
 /// One line: what it is, and what it is set to.
 pub struct Row {

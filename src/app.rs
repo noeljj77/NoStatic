@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
@@ -22,12 +22,14 @@ use crate::kept::Kept;
 use crate::lyrics::finder::Places;
 use crate::lyrics::lrclib::Lrclib;
 use crate::lyrics::matching::Song;
-use crate::lyrics::source::Source;
+use crate::lyrics::searcher::Searcher;
+use crate::lyrics::source::{Record, Source};
 use crate::lyrics::store::song_id;
 use crate::player::{Event, Player};
 use crate::render::fade::Fade;
 use crate::render::gpu::{Canvas, Error, Preference};
 use crate::render::quads::QuadRenderer;
+use crate::render::quality::Quality;
 use crate::render::screen::{Acquired, Screen};
 use crate::render::text::{Sprite, TextRenderer};
 use crate::scenes::auto::Auto;
@@ -37,6 +39,7 @@ use crate::settings::{Level, Settings};
 use crate::stats::Stats;
 use crate::system::{self, Awake};
 use crate::ui::menu::{self, Menu, Row};
+use crate::ui::search::{Pick, Search, State};
 use crate::ui::{self, Notice, Reason};
 
 const HIDE_POINTER_AFTER: Duration = Duration::from_secs(2);
@@ -59,10 +62,11 @@ enum Item {
     Delay,
     Monitor,
     Calm,
+    Search,
     Online,
 }
 
-const ITEMS: [Item; 9] = [
+const ITEMS: [Item; 10] = [
     Item::Scene,
     Item::Style,
     Item::Intensity,
@@ -71,6 +75,7 @@ const ITEMS: [Item; 9] = [
     Item::Delay,
     Item::Monitor,
     Item::Calm,
+    Item::Search,
     Item::Online,
 ];
 
@@ -132,12 +137,22 @@ impl ApplicationHandler for App {
                 event:
                     KeyEvent {
                         logical_key,
+                        text,
                         state: ElementState::Pressed,
                         repeat,
                         ..
                     },
                 ..
-            } => view.key(event_loop, &logical_key, repeat),
+            } => view.key(event_loop, &logical_key, text.as_deref(), repeat),
+            // Languages that are typed with more than one key for a letter.
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if let Some(search) = &mut view.search {
+                    search.write(&text);
+                }
+            }
+            WindowEvent::ModifiersChanged(held) => {
+                view.control = held.state().control_key() && !held.state().alt_key();
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -188,6 +203,14 @@ struct View {
     animations: bool,
     offline: Arc<AtomicBool>,
     menu: Menu,
+    search: Option<Search>,
+    /// `None` never goes online.
+    searcher: Option<Searcher>,
+    quality: Quality,
+    /// How long the monitor shows each picture, in seconds.
+    refresh: f32,
+    /// Held keys that turn letters into commands.
+    control: bool,
     awake: Awake,
     screen: Screen,
     quads: QuadRenderer,
@@ -248,6 +271,7 @@ impl View {
         stage.restore(settings.scene.as_deref(), &settings.styles);
         let offline = Arc::new(AtomicBool::new(settings.offline));
         let online = (!options.offline).then(|| Box::new(Lrclib::default()) as Box<dyn Source>);
+        let searcher = (!options.offline).then(|| Searcher::new(Box::new(Lrclib::default())));
         let places = Places {
             folder: options.lyrics_folder.clone(),
             cache: data.as_ref().map(|data| data.join("lyrics")),
@@ -267,6 +291,11 @@ impl View {
             animations: system::animations(),
             offline,
             menu: Menu::default(),
+            search: None,
+            searcher,
+            quality: Quality::default(),
+            refresh: refresh(&window),
+            control: false,
             awake: Awake::default(),
             auto,
             fade: Fade::new(&screen.gpu.device, screen.format()),
@@ -303,6 +332,7 @@ impl View {
         let minimised = width == 0 || height == 0;
         if !minimised {
             self.screen.resize([width, height]);
+            self.refresh = refresh(&self.window);
             self.fade.stop();
         }
         if minimised != matches!(self.pace, Pace::Minimised) {
@@ -319,6 +349,7 @@ impl View {
 
     /// Remembers which monitor it is on, for next time.
     fn moved(&mut self) {
+        self.refresh = refresh(&self.window);
         if let Some(monitor) = self.window.current_monitor() {
             self.settings.monitor = monitor.name();
             self.remember();
@@ -348,6 +379,8 @@ impl View {
         let size = self.screen.size().map(|side| side as f32);
         if !self.settings.warned {
             self.settings.warned = true;
+        } else if self.search.is_some() {
+            // It is used with the keyboard, which is needed to type anyway.
         } else if self.menu.open
             && let Some(position) = self.pointer.position
         {
@@ -417,11 +450,12 @@ impl View {
                             (_, false) => "Off".into(),
                         },
                     ),
+                    Item::Search => ("Find lyrics", "Search for this song".into()),
                     Item::Online => (
-                        "Find lyrics",
+                        "Look online",
                         match self.settings.offline || self.options.offline {
-                            true => "Offline only".into(),
-                            false => "Online too".into(),
+                            true => "No, only on this PC".into(),
+                            false => "Yes".into(),
                         },
                     ),
                 };
@@ -466,6 +500,7 @@ impl View {
                 }
             }
             Item::Calm => self.settings.step_calm(forward),
+            Item::Search => self.open_search(),
             Item::Online => {
                 self.settings.offline = !self.settings.offline;
                 let offline = self.settings.offline;
@@ -491,7 +526,68 @@ impl View {
         true
     }
 
-    fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key, repeat: bool) {
+    fn open_search(&mut self) {
+        let Some(song) = self.player.song() else {
+            self.menu.open = false;
+            self.notice.show("Play a song first", self.time());
+            return;
+        };
+        let words = format!("{} {}", song.title, song.artist);
+        self.search = Some(Search::new(words, self.player.chosen()));
+        self.menu.open = false;
+        self.window.set_ime_allowed(true);
+    }
+
+    fn close_search(&mut self) {
+        self.search = None;
+        self.window.set_ime_allowed(false);
+    }
+
+    /// A key while the search is open. Every one of them belongs to it.
+    fn search_key(&mut self, key: &Key, text: Option<&str>, repeat: bool) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        match key {
+            Key::Named(NamedKey::Escape) => self.close_search(),
+            Key::Named(NamedKey::Backspace) => search.erase(self.control),
+            Key::Named(NamedKey::ArrowUp) => search.move_by(false),
+            Key::Named(NamedKey::ArrowDown) => search.move_by(true),
+            Key::Named(NamedKey::Enter) if repeat => {}
+            Key::Named(NamedKey::Enter) => match search.enter() {
+                Some(Pick::Look) if self.settings.offline => search.state = State::Offline,
+                Some(Pick::Look) => match &mut self.searcher {
+                    Some(searcher) => {
+                        let length = self.player.song().and_then(|song| song.duration);
+                        searcher.search(search.text.trim(), length);
+                        search.state = State::Looking;
+                    }
+                    None => search.state = State::Offline,
+                },
+                Some(Pick::Use(record)) => self.choose(Some(*record)),
+                Some(Pick::Forget) => self.choose(None),
+                None => {}
+            },
+            _ if self.control => {}
+            _ => search.write(text.unwrap_or_default()),
+        }
+    }
+
+    fn choose(&mut self, record: Option<Record>) {
+        let text = match (record.is_some(), self.player.choose(record)) {
+            (_, false) => "That couldn't be saved",
+            (true, _) => "These lyrics are kept for this song",
+            (false, _) => "Finding the lyrics automatically again",
+        };
+        self.close_search();
+        self.notice.show(text, self.time());
+    }
+
+    fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key, text: Option<&str>, repeat: bool) {
+        if self.search.is_some() {
+            self.search_key(key, text, repeat);
+            return;
+        }
         // Holding a key only makes sense in the settings.
         if repeat && !self.menu.open {
             return;
@@ -519,6 +615,7 @@ impl View {
                 self.animations = system::animations();
                 self.menu.open = true;
             }
+            Key::Character("/") => self.open_search(),
             Key::Character("c" | "C") => {
                 self.settings.calm = Some(!self.calm());
                 let text = if self.calm() {
@@ -587,6 +684,10 @@ impl View {
         for event in self.player.update() {
             let text = match event {
                 Event::SongStarted(song) => {
+                    // A search was for the song before.
+                    if self.search.take().is_some() {
+                        self.window.set_ime_allowed(false);
+                    }
                     // The length can still change, so leave it out.
                     let duration = None;
                     self.auto.song_started(song_id(&Song {
@@ -632,11 +733,22 @@ impl View {
             self.heard_at = Some(update.heard_at + late);
         }
         self.follow_player();
+        if let Some(searcher) = &self.searcher
+            && let Some(found) = searcher.next()
+            && let Some(search) = &mut self.search
+            && matches!(search.state, State::Looking)
+        {
+            search.state = found.map_or(State::Unreachable, State::Found);
+        }
 
         let time = self.time();
         let size = self.screen.size().map(|side| side as f32);
         let song = self.player.song().map_or(0, song_id);
         let step = time - self.last;
+        // With no monitor to keep up with, nothing is ever late.
+        if !self.options.uncapped {
+            self.quality.frame(step, self.refresh);
+        }
         if let Some(lively) = self.auto.hear(step, &self.audio) {
             self.stage.suit(lively, song);
         }
@@ -675,10 +787,12 @@ impl View {
             queue: &gpu.queue,
             view: &view,
             size,
+            detail: self.quality.detail(),
         };
         if self.show_debug {
             let mut notes = self.stats.notes();
             notes.push(gpu.name());
+            notes.push(format!("DETAIL {:.0}%", canvas.detail * 100.0));
             if self.audio.silent {
                 notes.insert(0, "SILENT".into());
             }
@@ -696,6 +810,9 @@ impl View {
             self.fade.draw(&canvas, time);
             let over = if !self.settings.warned {
                 Some(menu::warning(size))
+            } else if let Some(search) = &self.search {
+                let length = self.player.song().and_then(|song| song.duration);
+                Some(search.draw(length, size, &mut self.text.fonts))
             } else {
                 self.menu
                     .open
@@ -742,6 +859,13 @@ impl View {
             .measure
             .is_some_and(|length| self.started.elapsed() >= length)
     }
+}
+
+/// How long the monitor shows each picture, in seconds.
+fn refresh(window: &Window) -> f32 {
+    let monitor = window.current_monitor();
+    let rate = monitor.and_then(|monitor| monitor.refresh_rate_millihertz());
+    1000.0 / rate.unwrap_or(60_000).max(1000) as f32
 }
 
 /// Hides the pointer when it hasn't moved for a while.

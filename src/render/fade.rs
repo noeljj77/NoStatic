@@ -149,6 +149,7 @@ mod tests {
             queue: &gpu.queue,
             view: &view,
             size: [8.0; 2],
+            detail: 1.0,
         };
         let mut fade = Fade::new(&gpu.device, FORMAT);
         canvas.pass("old", Some([1.0; 3]), |_| {});

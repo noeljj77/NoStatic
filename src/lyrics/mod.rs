@@ -6,6 +6,7 @@ pub mod lrc;
 pub mod lrclib;
 pub mod lyricsfile;
 pub mod matching;
+pub mod searcher;
 pub mod source;
 pub mod store;
 pub mod timing;

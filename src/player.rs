@@ -7,7 +7,8 @@ use std::time::Instant;
 use crate::kept::Kept;
 use crate::lyrics::finder::{Finder, Places, Status};
 use crate::lyrics::matching::{Song, cut_short, same_length};
-use crate::lyrics::store::song_id;
+use crate::lyrics::source::Record;
+use crate::lyrics::store::{Cache, song_id};
 use crate::lyrics::timing::{self, Cue, Script};
 use crate::session::media::Media;
 use crate::session::position::Tracker;
@@ -40,12 +41,16 @@ pub struct Player {
     script: Script,
     /// How much sooner each song's lyrics should be, in milliseconds.
     nudges: Kept<i32>,
+    /// Where the lyrics the user chose are kept.
+    choices: Option<Cache>,
 }
 
 impl Player {
     pub fn start(places: Places, nudges: Option<PathBuf>) -> std::io::Result<Self> {
         let started = Instant::now();
+        let choices = places.cache.clone().map(Cache::new);
         Ok(Self {
+            choices,
             started,
             media: Media::start(started)?,
             finder: Finder::start(places)?,
@@ -121,6 +126,26 @@ impl Player {
         {
             self.look_again(song);
         }
+    }
+
+    /// Whether the user chose this song's lyrics.
+    pub fn chosen(&self) -> bool {
+        let both = self.choices.as_ref().zip(self.song.as_ref());
+        both.is_some_and(|(choices, song)| choices.chosen(song).is_some())
+    }
+
+    /// Uses these lyrics for this song from now on, or finds them by itself
+    /// again. False if that couldn't be saved.
+    pub fn choose(&mut self, record: Option<Record>) -> bool {
+        let Some((choices, song)) = self.choices.as_ref().zip(self.song.clone()) else {
+            return false;
+        };
+        if let Err(error) = choices.choose(&song, record) {
+            eprintln!("Can't save the choice of lyrics: {error}");
+            return false;
+        }
+        self.look_for(song);
+        true
     }
 
     pub fn song(&self) -> Option<&Song> {

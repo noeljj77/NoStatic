@@ -1,6 +1,7 @@
 //! Small messages over the scene.
 
 pub mod menu;
+pub mod search;
 
 use crate::lyrics::finder::Status;
 use crate::render::fonts::Face;
@@ -49,7 +50,7 @@ fn problem(status: &Status) -> Option<&'static str> {
         Status::Looking | Status::Found(_) => None,
         Status::PlainOnly => Some("The lyrics for this song have no timing"),
         Status::Instrumental => Some("Instrumental"),
-        Status::NotFound => Some("No lyrics found for this song"),
+        Status::NotFound => Some("No lyrics found for this song\nPress / to search for them"),
         Status::Unreachable => Some("Can't look for lyrics right now"),
         Status::OfflineOnly => Some("No lyrics on this PC for this song"),
     }

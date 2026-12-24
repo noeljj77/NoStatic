@@ -27,6 +27,7 @@ struct Run {
     scene: Box<dyn Scene>,
     text: TextRenderer,
     script: Script,
+    detail: f32,
     frame: usize,
 }
 
@@ -44,7 +45,11 @@ impl Run {
             next,
             ..SceneInput::default()
         };
-        self.scene.draw(&input, canvas, &mut self.text);
+        let canvas = Canvas {
+            detail: self.detail,
+            ..*canvas
+        };
+        self.scene.draw(&input, &canvas, &mut self.text);
     }
 }
 
@@ -60,16 +65,18 @@ pub fn run(preference: Preference, height: u32) -> Result<(), Error> {
         queue,
         view: &limiter.canvas(),
         size: size.map(|side| side as f32),
+        detail: 1.0,
     };
     let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
-    // Each scene twice: with words, then without.
+    // Each scene three times: with words, without, and with the least detail.
     let mut runs = Vec::new();
     for make in SCENES {
-        for lyrics in [&lyrics, &Lyrics::default()] {
+        for (lyrics, detail) in [(&lyrics, 1.0), (&Lyrics::default(), 1.0), (&lyrics, 0.5)] {
             runs.push(Run {
                 scene: make(device, queue, offscreen::FORMAT),
                 text: TextRenderer::new(device, offscreen::FORMAT),
                 script: timing::script(lyrics),
+                detail,
                 frame: 0,
             });
         }
@@ -98,10 +105,16 @@ pub fn run(preference: Preference, height: u32) -> Result<(), Error> {
         "Milliseconds for each frame, the median of {} rounds\n",
         limiter_times.len()
     );
-    println!("{:<14}{:>12}{:>15}", "", "with words", "without words");
-    for (runs, times) in runs.chunks(2).zip(times.chunks_mut(2)) {
-        let [with, without] = [0, 1].map(|index| median(&mut times[index]));
-        println!("{:<14}{with:>12.2}{without:>15.2}", runs[0].scene.name());
+    println!(
+        "{:<14}{:>12}{:>15}{:>14}",
+        "", "with words", "without words", "less detail"
+    );
+    for (runs, times) in runs.chunks(3).zip(times.chunks_mut(3)) {
+        let [with, without, less] = [0, 1, 2].map(|index| median(&mut times[index]));
+        println!(
+            "{:<14}{with:>12.2}{without:>15.2}{less:>14.2}",
+            runs[0].scene.name()
+        );
     }
     println!(
         "{:<14}{:>12.2}",
@@ -126,6 +139,7 @@ pub fn endure(preference: Preference, minutes: usize) -> Result<(), Error> {
         queue,
         view: &view,
         size: size.map(|side| side as f32),
+        detail: 1.0,
     };
     let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
     let mut stage = Stage::new(device, queue, offscreen::FORMAT);

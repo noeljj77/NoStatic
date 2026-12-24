@@ -35,4 +35,8 @@ pub trait Source: Send {
     fn get(&mut self, song: &Song) -> Result<Option<Record>, Failure>;
     /// Entries with a similar title, by any artist if none is given.
     fn search(&mut self, title: &str, artist: Option<&str>) -> Result<Vec<Record>, Failure>;
+    /// Entries with these words anywhere in their title, artist or album.
+    fn any(&mut self, words: &str) -> Result<Vec<Record>, Failure> {
+        self.search(words, None)
+    }
 }

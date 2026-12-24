@@ -60,6 +60,8 @@ pub struct Canvas<'a> {
     pub view: &'a wgpu::TextureView,
     /// Pixels.
     pub size: [f32; 2],
+    /// How large to draw what is behind the words, up to 1. See `Backdrop`.
+    pub detail: f32,
 }
 
 impl Canvas<'_> {

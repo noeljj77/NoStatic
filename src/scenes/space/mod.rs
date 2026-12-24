@@ -9,6 +9,7 @@ use bytemuck::{Pod, Zeroable};
 
 use self::palette::{CALM, OPEN, Palette};
 use super::{Scene, SceneInput};
+use crate::render::backdrop::Backdrop;
 use crate::render::gpu::Canvas;
 use crate::render::text::TextRenderer;
 use crate::styles::{Performer, Style, mix, with};
@@ -79,6 +80,7 @@ struct Dust {
 pub struct SpaceScene {
     dust: wgpu::RenderPipeline,
     backdrop: wgpu::RenderPipeline,
+    behind: Backdrop,
     stars: wgpu::RenderPipeline,
     motes: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -301,6 +303,7 @@ impl SpaceScene {
         Self {
             dust: pipeline("whole_screen", "dust", DUST_FORMAT, None),
             backdrop: pipeline("whole_screen", "backdrop", format, None),
+            behind: Backdrop::new(device, format),
             stars: pipeline("star", "star_light", format, shine),
             motes: pipeline("mote", "mote_light", format, shine),
             chances: bind(
@@ -505,10 +508,22 @@ impl Scene for SpaceScene {
             pass.set_bind_group(0, &self.chances, &[]);
             pass.draw(0..3, 0..1);
         });
-        canvas.pass("stars", Some([0.0; 3]), |pass| {
+        let smooth = Uniforms {
+            size: Backdrop::size(canvas),
+            ..settings
+        };
+        let bytes = bytemuck::bytes_of(&smooth);
+        canvas.queue.write_buffer(&self.uniforms, 0, bytes);
+        let pipeline = &self.backdrop;
+        self.behind.draw(canvas, "backdrop", [0.0; 3], |pass| {
             pass.set_bind_group(0, &clouds.bindings, &[]);
-            pass.set_pipeline(&self.backdrop);
+            pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
+        });
+        let bytes = bytemuck::bytes_of(&settings);
+        canvas.queue.write_buffer(&self.uniforms, 0, bytes);
+        canvas.pass("stars", None, |pass| {
+            pass.set_bind_group(0, &clouds.bindings, &[]);
             pass.set_pipeline(&self.stars);
             pass.draw(0..4, 0..STARS);
         });

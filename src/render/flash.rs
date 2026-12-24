@@ -346,6 +346,7 @@ pub mod tests {
                 queue,
                 view: &view,
                 size,
+                detail: 1.0,
             };
             quads.draw(&canvas, BLACK, &picture(index));
             limiter.show(device, queue, 1.0 / FPS as f32, screen.texture());

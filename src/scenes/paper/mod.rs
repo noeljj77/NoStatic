@@ -10,6 +10,7 @@ use bytemuck::{Pod, Zeroable};
 
 use self::palette::Palette;
 use super::{Scene, SceneInput};
+use crate::render::backdrop::Backdrop;
 use crate::render::gpu::Canvas;
 use crate::render::text::TextRenderer;
 use crate::styles::{Performer, Style, with};
@@ -41,6 +42,7 @@ struct Uniforms {
 }
 
 pub struct PaperScene {
+    backdrop: Backdrop,
     pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bindings: wgpu::BindGroup,
@@ -148,6 +150,7 @@ impl PaperScene {
         });
         let palette = palette::PALETTES[0];
         Self {
+            backdrop: Backdrop::new(device, format),
             pipeline,
             uniforms,
             bindings,
@@ -282,12 +285,16 @@ impl Scene for PaperScene {
 
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
         let colours = self.colours(input);
-        let uniforms = self.follow(input, canvas.size, &colours);
+        let mut uniforms = self.follow(input, Backdrop::size(canvas), &colours);
+        // The grain keeps its size in a smaller picture.
+        uniforms.light[3] = canvas.detail;
         let bytes = bytemuck::bytes_of(&uniforms);
         canvas.queue.write_buffer(&self.uniforms, 0, bytes);
-        canvas.pass("paper", Some(colours.look.paper), |pass| {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bindings, &[]);
+        let (pipeline, bindings) = (&self.pipeline, &self.bindings);
+        let background = colours.look.paper;
+        self.backdrop.draw(canvas, "paper", background, |pass| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bindings, &[]);
             pass.draw(0..3, 0..1);
         });
         let words = self

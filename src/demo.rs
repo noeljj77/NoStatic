@@ -4,9 +4,11 @@ use std::path::Path;
 
 use crate::audio::analysis::Analyser;
 use crate::audio::{AudioFrame, synth};
+use crate::lyrics::source::Record;
 use crate::lyrics::timing::{self, Script};
 use crate::lyrics::{Lyrics, lrc};
 use crate::render::flash::FlashLimiter;
+use crate::render::fonts::Fonts;
 use crate::render::gpu::{self, Canvas, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
 use crate::render::quads::{Quad, QuadRenderer};
@@ -16,6 +18,7 @@ use crate::scenes::{SCENES, SceneInput};
 use crate::styles::Style;
 use crate::ui;
 use crate::ui::menu::{self, Menu, Row};
+use crate::ui::search::{Search, State};
 
 const SIZE: [u32; 2] = [1920, 1080];
 const RATE: u32 = 48_000;
@@ -49,7 +52,7 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
             1,
             Style::Angles,
             &words,
-            &[1.4, 6.0][..],
+            &[1.4, 6.0, 9.0][..],
         ),
         ("midnight-empty", 0, 2, Style::Angles, &none, &EMPTY[..]),
         ("tape-kinetic", 3, 1, Style::Kinetic, &words, &SAVE_AT[..]),
@@ -101,7 +104,8 @@ fn example_menu(size: [f32; 2]) -> (Vec<Quad>, Vec<Sprite>) {
         ("Sound delay", "120 ms, Headphones (Example)"),
         ("Monitor", "1 of 2"),
         ("Calm mode", "Same as Windows, off"),
-        ("Find lyrics", "Online too"),
+        ("Find lyrics", "Search for this song"),
+        ("Look online", "Yes"),
     ];
     let rows = rows.map(|(name, value)| Row {
         name,
@@ -109,6 +113,24 @@ fn example_menu(size: [f32; 2]) -> (Vec<Quad>, Vec<Sprite>) {
     });
     let menu = Menu { open: true, row: 2 };
     menu.draw(&rows, ui::menu::NOTES, size)
+}
+
+/// The search with a few made-up answers.
+fn example_search(size: [f32; 2], fonts: &mut Fonts) -> (Vec<Quad>, Vec<Sprite>) {
+    let mut search = Search::new("paper boats nostatic".into(), true);
+    let records = [
+        ("Paper Boats", "NoStatic Demo", 191.0),
+        ("Paper Boats (Live)", "NoStatic Demo", 244.0),
+        ("കടലാസ് തോണി", "NoStatic Demo", 203.0),
+    ];
+    let records = records.map(|(title, artist, seconds)| Record {
+        track_name: title.into(),
+        artist_name: artist.into(),
+        duration: Some(seconds),
+        ..Record::default()
+    });
+    search.state = State::Found(records.into());
+    search.draw(Some(191.0), size, fonts)
 }
 
 fn play(
@@ -128,6 +150,7 @@ fn play(
         queue,
         view: &view,
         size: SIZE.map(|side| side as f32),
+        detail: 1.0,
     };
     let mut text = TextRenderer::new(device, offscreen::FORMAT);
     let mut scene = SCENES[scene](device, queue, offscreen::FORMAT);
@@ -160,9 +183,10 @@ fn play(
             text.draw(&canvas, &[title]);
         }
         if name == "midnight-menu" {
-            let (quads, sprites) = match time > 4.0 {
-                true => example_menu(canvas.size),
-                false => menu::warning(canvas.size),
+            let (quads, sprites) = match time {
+                ..4.0 => menu::warning(canvas.size),
+                ..8.0 => example_menu(canvas.size),
+                _ => example_search(canvas.size, &mut text.fonts),
             };
             QuadRenderer::new(device, offscreen::FORMAT).draw(&canvas, None, &quads);
             text.draw(&canvas, &sprites);

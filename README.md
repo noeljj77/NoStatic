@@ -63,6 +63,7 @@ cargo run --release
 | L | Next lyric style, remembered for each scene |
 | H | Hide or show lyrics |
 | S | Settings |
+| / | Search for this song's lyrics |
 | C | Calm mode on or off |
 | `[` / `]` | Lyrics earlier or later, remembered for each song |
 | Space | Start the lyrics, for players that don't report a position |
@@ -92,7 +93,8 @@ NoStatic looks in this order:
 3. [LRCLIB](https://lrclib.net), a free lyrics database.
 
 It only shows lyrics when the title, artist and length agree, because wrong
-lyrics are worse than none.
+lyrics are worse than none. If it finds none, or the wrong ones, press / to search
+for them yourself. NoStatic keeps your choice for that song.
 
 ## Flashing lights
 
@@ -107,8 +109,8 @@ Sound is analysed live in memory and thrown away. Nothing is recorded, saved or
 uploaded.
 
 The only thing that leaves your PC is the title, artist, album and length of the
-song, sent to LRCLIB to find its lyrics. Switch that off in the
-settings with **Offline only**, or with `--offline`.
+song, and anything you type in the search, sent to LRCLIB to find lyrics. Switch
+that off with **Look online** in the settings, or with `--offline`.
 
 ## Speed
 
@@ -117,12 +119,15 @@ frames a second there are 16.7. Every scene also needs the flash limiter.
 
 | | 3840 x 2160, with words |
 |---|---|
-| Midnight | 3.8 |
-| Rainy Window | 7.9 |
-| Deep Field | 6.0 |
+| Midnight | 4.0 |
+| Rainy Window | 8.0 |
+| Deep Field | 6.5 |
 | Cassette | 1.6 |
-| Paper | 8.4 |
+| Paper | 8.7 |
 | Flash limiter | 5.7 |
+
+If frames start to come late, NoStatic draws the background of Paper and Deep
+Field with less detail. The words always stay sharp.
 
 Measure your own with `--bench`, or `--bench 2160` for a 4K screen.
 
