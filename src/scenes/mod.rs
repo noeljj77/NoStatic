@@ -1,5 +1,6 @@
 //! Scenes, and what every scene is given each frame.
 
+pub mod cassette;
 pub mod debug;
 pub mod midnight;
 pub mod paper;
@@ -51,10 +52,11 @@ pub trait Scene {
 type Make = fn(&wgpu::Device, &wgpu::Queue, wgpu::TextureFormat) -> Box<dyn Scene>;
 
 /// Every scene, in the order the arrow keys go through them.
-pub const SCENES: [Make; 4] = [
+pub const SCENES: [Make; 5] = [
     |device, _, format| Box::new(midnight::MidnightScene::new(device, format)),
     |device, queue, format| Box::new(rain::RainScene::new(device, queue, format)),
     |device, queue, format| Box::new(space::SpaceScene::new(device, queue, format)),
+    |device, queue, format| Box::new(cassette::CassetteScene::new(device, queue, format)),
     |device, queue, format| Box::new(paper::PaperScene::new(device, queue, format)),
 ];
 

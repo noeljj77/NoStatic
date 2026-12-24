@@ -7,13 +7,15 @@ timed lyrics for it, and performs each line as it is sung.
 
 **Status:** early development.
 
-There are four scenes:
+There are five scenes:
 
 - **Midnight:** near-black and off-white, with nothing else on screen. Two thin
   lines carry the beat while nobody sings.
 - **Rainy Window:** a city at night behind fogged glass. The words are wiped into
   the fog, and beats send drops running down.
 - **Deep Field:** drifting through dust and stars that have real depth.
+- **Cassette:** a small pixel world at night, where someone walks along a street of
+  tape in time with the music.
 - **Paper:** big type on a sheet of paper that ripples with the beat.
 
 And six lyric styles, which work in every scene:

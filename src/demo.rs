@@ -42,11 +42,14 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
     let runs = [
         ("midnight-angles", 0, 1, Style::Angles, &words, &SAVE_AT[..]),
         ("midnight-empty", 0, 2, Style::Angles, &none, &EMPTY[..]),
-        ("paper-glow", 3, 1, Style::Glow, &words, &SAVE_AT[..]),
-        ("paper-kinetic", 3, 4, Style::Kinetic, &words, &SAVE_AT[..]),
-        ("paper-ink", 3, 5, Style::Ink, &words, &SOME[..]),
-        ("paper-shatter", 3, 3, Style::Shatter, &words, &SAVE_AT[..]),
-        ("paper-empty", 3, 3, Style::Glow, &none, &EMPTY[..]),
+        ("tape-kinetic", 3, 1, Style::Kinetic, &words, &SAVE_AT[..]),
+        ("tape-angles", 3, 2, Style::Angles, &words, &SOME[..]),
+        ("tape-empty", 3, 3, Style::Glow, &none, &EMPTY[..]),
+        ("paper-glow", 4, 1, Style::Glow, &words, &SAVE_AT[..]),
+        ("paper-kinetic", 4, 4, Style::Kinetic, &words, &SAVE_AT[..]),
+        ("paper-ink", 4, 5, Style::Ink, &words, &SOME[..]),
+        ("paper-shatter", 4, 3, Style::Shatter, &words, &SAVE_AT[..]),
+        ("paper-empty", 4, 3, Style::Glow, &none, &EMPTY[..]),
         ("space-angles", 2, 1, Style::Angles, &words, &SOME[..]),
         ("space-drift", 2, 1, Style::Drift, &words, &SAVE_AT[..]),
         ("space-kinetic", 2, 4, Style::Kinetic, &words, &SAVE_AT[..]),
@@ -57,7 +60,7 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
         ("rain-kinetic", 1, 2, Style::Kinetic, &words, &SAVE_AT[..]),
         ("rain-glow", 1, 3, Style::Glow, &words, &SAVE_AT[..]),
         ("rain-empty", 1, 4, Style::Ink, &none, &EMPTY[..]),
-        ("paper-drift", 3, 2, Style::Drift, &words, &SOME[..]),
+        ("paper-drift", 4, 2, Style::Drift, &words, &SOME[..]),
     ];
     std::thread::scope(|threads| {
         let start = |(name, scene, song, style, script, save_at)| {
