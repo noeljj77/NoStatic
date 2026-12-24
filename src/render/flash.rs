@@ -7,15 +7,23 @@
 const GRID: [u32; 2] = [64, 36];
 /// Bytes the shader keeps for each cell.
 const CELL: u64 = 68;
+/// Larger areas that are followed as well.
+const AREAS: u32 = 683;
+/// Bytes for what a frame would do to one cell.
+const SUMMARY: u64 = 32;
 
 pub struct FlashLimiter {
     format: wgpu::TextureFormat,
     measure: wgpu::ComputePipeline,
+    measure_areas: wgpu::ComputePipeline,
     soften: wgpu::ComputePipeline,
     show: wgpu::RenderPipeline,
     frame: wgpu::Buffer,
     cells: wgpu::Buffer,
     amounts: wgpu::Buffer,
+    summaries: wgpu::Buffer,
+    areas: wgpu::Buffer,
+    area_amounts: wgpu::Buffer,
     spread: wgpu::TextureView,
     sampler: wgpu::Sampler,
     pictures: Pictures,
@@ -123,11 +131,15 @@ impl FlashLimiter {
         Self {
             format,
             measure: compute("measure"),
+            measure_areas: compute("measure_areas"),
             soften: compute("soften"),
             show,
             frame: buffer("flash frame", 16, uniform),
             cells: buffer("flash cells", count * CELL, storage),
             amounts: buffer("flash amounts", count * 4, storage),
+            summaries: buffer("flash summaries", count * SUMMARY, storage),
+            areas: buffer("flash areas", AREAS as u64 * CELL, storage),
+            area_amounts: buffer("flash area amounts", AREAS as u64 * 4, storage),
             spread: spread.create_view(&Default::default()),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -185,6 +197,17 @@ impl FlashLimiter {
                 (3, TextureView(&shown)),
                 (4, self.cells.as_entire_binding()),
                 (5, self.amounts.as_entire_binding()),
+                (8, self.summaries.as_entire_binding()),
+            ],
+        );
+        let measure_areas = bind(
+            device,
+            self.measure_areas.get_bind_group_layout(0),
+            &[
+                (0, self.frame.as_entire_binding()),
+                (8, self.summaries.as_entire_binding()),
+                (9, self.areas.as_entire_binding()),
+                (10, self.area_amounts.as_entire_binding()),
             ],
         );
         let soften = bind(
@@ -193,6 +216,7 @@ impl FlashLimiter {
             &[
                 (5, self.amounts.as_entire_binding()),
                 (6, TextureView(&self.spread)),
+                (10, self.area_amounts.as_entire_binding()),
             ],
         );
         let show = bind(
@@ -208,10 +232,15 @@ impl FlashLimiter {
 
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        for (pipeline, bindings) in [(&self.measure, &measure), (&self.soften, &soften)] {
+        let cells = [GRID[0] / 8, GRID[1] / 4];
+        for (pipeline, bindings, [across, down]) in [
+            (&self.measure, &measure, cells),
+            (&self.measure_areas, &measure_areas, [AREAS.div_ceil(32), 1]),
+            (&self.soften, &soften, cells),
+        ] {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);
-            pass.dispatch_workgroups(GRID[0] / 8, GRID[1] / 4, 1);
+            pass.dispatch_workgroups(across, down, 1);
         }
         drop(pass);
         let screen = light(screen);
@@ -265,28 +294,28 @@ fn bind(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::render::gpu::{Canvas, Gpu, Preference, instance};
     use crate::render::offscreen::{FORMAT, Offscreen};
     use crate::render::quads::{Quad, QuadRenderer};
 
-    const SIZE: [u32; 2] = [256, 144];
-    const FPS: usize = 60;
-    const SECONDS: usize = 2;
+    pub const SIZE: [u32; 2] = [256, 144];
+    pub const FPS: usize = 60;
+    pub const SECONDS: usize = 2;
     /// Pixels along each side of the squares that are checked.
     const BLOCK: usize = 16;
     const WHITE: [f32; 3] = [1.0; 3];
     const BLACK: [f32; 3] = [0.0; 3];
     const RED: [f32; 3] = [1.0, 0.0, 0.0];
 
-    type Level = fn([f32; 3]) -> f32;
+    pub type Level = fn([f32; 3]) -> f32;
 
-    fn light([r, g, b]: [f32; 3]) -> f32 {
+    pub fn light([r, g, b]: [f32; 3]) -> f32 {
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    fn redness([r, g, b]: [f32; 3]) -> f32 {
+    pub fn redness([r, g, b]: [f32; 3]) -> f32 {
         (r - g - b).max(0.0)
     }
 
@@ -328,7 +357,7 @@ mod tests {
     /// The most flashes in any one second, anywhere on screen. This is written
     /// separately from the shader on purpose, following the usual guideline: a
     /// flash is a rise and a fall, or a fall and a rise, of 10% or more.
-    fn most_flashes(frames: &[Vec<u8>], level: Level, step: f32) -> f32 {
+    pub fn most_flashes(frames: &[Vec<u8>], level: Level, step: f32) -> f32 {
         const TILE: usize = BLOCK / 2;
         let [width, height] = SIZE.map(|side| side as usize);
         let linear: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.2)).collect();

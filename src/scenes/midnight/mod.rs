@@ -118,7 +118,7 @@ impl MidnightScene {
             words: Performer::default(),
             song: 0,
             last: 0.0,
-            presence: 0.0,
+            presence: 1.0,
             swell: 0.0,
             cross: PLACES[0],
             speed: [0.0; 2],

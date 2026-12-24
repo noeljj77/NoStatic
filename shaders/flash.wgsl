@@ -6,6 +6,10 @@
 // counts once it is big enough to matter, and a flash is two of them. When a
 // cell has used up its changes, the new picture is only let in as far as it
 // can go without making another.
+//
+// Cells that stay within their limit can still add up to a bigger flash when
+// they change at different moments. So larger areas that overlap are followed in
+// the same way, up to the whole screen, and the strictest of them all wins.
 
 const GRID = vec2u(64u, 36u);
 /// A change smaller than this, out of 1, doesn't count. Guidelines use 0.1.
@@ -32,6 +36,30 @@ struct Cell {
     seen: u32,
 }
 
+// What one frame would do to a level: where it is, and how far it would rise
+// and fall.
+struct Summary {
+    light: vec3f,
+    red: vec3f,
+}
+
+// Areas are this many cells across and down, start this far apart, and there
+// are this many of them.
+struct Areas {
+    size: vec2u,
+    apart: vec2u,
+    count: vec2u,
+    first: u32, // their place in the list
+}
+
+const LEVELS = 4u;
+const AREAS = array<Areas, LEVELS>(
+    Areas(vec2u(4u, 4u), vec2u(2u, 2u), vec2u(31u, 17u), 0u),
+    Areas(vec2u(8u, 8u), vec2u(4u, 4u), vec2u(15u, 8u), 527u),
+    Areas(vec2u(16u, 12u), vec2u(8u, 6u), vec2u(7u, 5u), 647u),
+    Areas(vec2u(64u, 36u), vec2u(1u, 1u), vec2u(1u, 1u), 682u),
+);
+
 struct Frame {
     seconds: f32, // since the last frame
 }
@@ -44,6 +72,9 @@ struct Frame {
 @group(0) @binding(5) var<storage, read_write> amounts: array<f32>;
 @group(0) @binding(6) var spread_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var spread: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read_write> summaries: array<Summary>;
+@group(0) @binding(9) var<storage, read_write> areas: array<Cell>;
+@group(0) @binding(10) var<storage, read_write> area_amounts: array<f32>;
 
 fn light(colour: vec3f) -> f32 {
     return dot(colour, vec3f(0.2126, 0.7152, 0.0722));
@@ -123,27 +154,65 @@ fn measure(@builtin(global_invocation_id) id: vec3u) {
             count += 1.0;
         }
     }
-    light_now /= count;
-    red_now /= count;
-
+    let summary = Summary(
+        vec3f(light_now, light_rise, light_fall) / count,
+        vec3f(red_now, red_rise, red_fall) / count,
+    );
     let index = id.y * GRID.x + id.x;
+    summaries[index] = summary;
     var cell = cells[index];
-    var amount = 1.0;
-    if cell.seen < 2u {
-        // Nothing had been shown before the first frame.
-        cell.light = fresh(light_now);
-        cell.red = fresh(red_now);
-        cell.seen += 1u;
-    } else {
-        cell.light = follow(cell.light, light_now, LIGHT_STEP);
-        cell.red = follow(cell.red, red_now, RED_STEP);
-        amount = min(
-            room(cell.light, light_now, light_rise / count, light_fall / count, LIGHT_STEP, LIGHT_CHANGES),
-            room(cell.red, red_now, red_rise / count, red_fall / count, RED_STEP, RED_CHANGES),
-        );
-    }
+    amounts[index] = limit(&cell, summary);
     cells[index] = cell;
-    amounts[index] = amount;
+}
+
+// Follows a part of the screen, and says how much of the new picture it can
+// have.
+fn limit(cell: ptr<function, Cell>, now: Summary) -> f32 {
+    if (*cell).seen < 2u {
+        // Nothing had been shown before the first frame.
+        (*cell).light = fresh(now.light.x);
+        (*cell).red = fresh(now.red.x);
+        (*cell).seen += 1u;
+        return 1.0;
+    }
+    let light_track = follow((*cell).light, now.light.x, LIGHT_STEP);
+    let red_track = follow((*cell).red, now.red.x, RED_STEP);
+    (*cell).light = light_track;
+    (*cell).red = red_track;
+    return min(
+        room(light_track, now.light.x, now.light.y, now.light.z, LIGHT_STEP, LIGHT_CHANGES),
+        room(red_track, now.red.x, now.red.y, now.red.z, RED_STEP, RED_CHANGES),
+    );
+}
+
+@compute @workgroup_size(32)
+fn measure_areas(@builtin(global_invocation_id) id: vec3u) {
+    var kinds = AREAS;
+    var level = LEVELS;
+    for (var i = 0u; i < LEVELS; i++) {
+        let last = kinds[i].first + kinds[i].count.x * kinds[i].count.y;
+        if id.x >= kinds[i].first && id.x < last {
+            level = i;
+        }
+    }
+    if level == LEVELS {
+        return;
+    }
+    let kind = kinds[level];
+    let place = id.x - kind.first;
+    let corner = vec2u(place % kind.count.x, place / kind.count.x) * kind.apart;
+    var sum = Summary(vec3f(0.0), vec3f(0.0));
+    for (var y = corner.y; y < corner.y + kind.size.y; y++) {
+        for (var x = corner.x; x < corner.x + kind.size.x; x++) {
+            let cell = summaries[y * GRID.x + x];
+            sum.light += cell.light;
+            sum.red += cell.red;
+        }
+    }
+    let count = f32(kind.size.x * kind.size.y);
+    var area = areas[id.x];
+    area_amounts[id.x] = limit(&area, Summary(sum.light / count, sum.red / count));
+    areas[id.x] = area;
 }
 
 // Gives every cell the strictest amount around it, so that blending smoothly
@@ -156,6 +225,20 @@ fn soften(@builtin(global_invocation_id) id: vec3u) {
         for (var x = -1; x <= 1; x++) {
             let near = clamp(here + vec2i(x, y), vec2i(0), vec2i(GRID) - 1);
             least = min(least, amounts[u32(near.y) * GRID.x + u32(near.x)]);
+        }
+    }
+    // The areas that this cell is in, or right next to.
+    var kinds = AREAS;
+    for (var i = 0u; i < LEVELS; i++) {
+        let kind = kinds[i];
+        let apart = vec2i(kind.apart);
+        let most = vec2i(kind.count) - 1;
+        let first = clamp((here - vec2i(kind.size) + apart - 1) / apart, vec2i(0), most);
+        let last = clamp((here + 1) / apart, vec2i(0), most);
+        for (var y = first.y; y <= last.y; y++) {
+            for (var x = first.x; x <= last.x; x++) {
+                least = min(least, area_amounts[kind.first + u32(y) * kind.count.x + u32(x)]);
+            }
         }
     }
     textureStore(spread_out, here, vec4f(least));

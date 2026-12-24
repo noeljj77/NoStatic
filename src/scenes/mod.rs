@@ -3,6 +3,8 @@
 pub mod debug;
 pub mod midnight;
 pub mod paper;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 

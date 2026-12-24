@@ -3,6 +3,7 @@
 #[cfg(windows)]
 pub mod app;
 pub mod audio;
+pub mod bench;
 pub mod demo;
 pub mod lyrics;
 #[cfg(windows)]

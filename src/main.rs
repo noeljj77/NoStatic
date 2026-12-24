@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nostatic::app::{self, Options};
+use nostatic::bench;
 use nostatic::demo;
 use nostatic::render::gpu::{Error, Preference};
 
@@ -13,6 +14,7 @@ NoStatic, a full-screen music visualiser
   --offline                   Never look for lyrics online
   --demo [FOLDER]             Save frames of a generated track, without a window
   --only NAME                 With --demo, only the runs with this in their name
+  --bench                     Measure how long each scene takes, without a window
   --measure SECONDS           Run for a while, print timings, then quit
   --uncapped                  Draw as fast as possible, for measuring
 ";
@@ -27,6 +29,7 @@ fn main() -> Result<(), Error> {
     };
     let mut demo_folder = None;
     let mut only = None;
+    let mut measure_scenes = false;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -42,6 +45,7 @@ fn main() -> Result<(), Error> {
                 demo_folder = Some(PathBuf::from(folder.unwrap_or("demo-frames".into())));
             }
             "--only" => only = Some(args.next().ok_or("--only needs a name")?),
+            "--bench" => measure_scenes = true,
             "--measure" => {
                 let seconds = args.next().and_then(|s| s.parse().ok());
                 let seconds = seconds.ok_or("--measure needs a number of seconds")?;
@@ -59,6 +63,9 @@ fn main() -> Result<(), Error> {
             }
             other => return Err(format!("unknown option {other}, try --help").into()),
         }
+    }
+    if measure_scenes {
+        return bench::run(options.gpu);
     }
     match demo_folder {
         Some(folder) => demo::run(&folder, options.gpu, only.as_deref()),
