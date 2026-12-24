@@ -117,7 +117,7 @@ pub fn run(preference: Preference, height: u32) -> Result<(), Error> {
 pub fn endure(preference: Preference, minutes: usize) -> Result<(), Error> {
     let gpu = Gpu::open(gpu::instance(), None, preference)?;
     let (device, queue) = (&gpu.device, &gpu.queue);
-    let size = [1280, 720];
+    let size = [640, 360];
     let picture = Offscreen::new(device, size[0], size[1]);
     let mut limiter = FlashLimiter::new(device, offscreen::FORMAT, size);
     let view = limiter.canvas();
@@ -149,9 +149,7 @@ pub fn endure(preference: Preference, minutes: usize) -> Result<(), Error> {
             script = timing::script(&lyrics);
             fade.start(&canvas, time);
             stage.next();
-            if song % 5 == 4 {
-                stage.next_style();
-            }
+            stage.next_style();
         }
         let position = within as f64 * FRAME as f64;
         let (line, next) = timing::at(&script, position);
