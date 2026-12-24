@@ -156,6 +156,13 @@ const JOINING: [&str; 22] = [
     "like", "when", "while", "where", "if", "until", "through", "over",
 ];
 
+/// Whether a word only holds the others together.
+pub fn is_small(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let mut small = LEADING.iter().chain(&JOINING);
+    small.any(|small| small.eq_ignore_ascii_case(word))
+}
+
 /// How bad it is to cut a line before word number `at`.
 pub fn cut_cost(words: &[&str], at: usize) -> f32 {
     if at == 0 || at >= words.len() {

@@ -5,6 +5,7 @@ pub mod block;
 pub mod drift;
 pub mod glow;
 pub mod ink;
+pub mod keyword;
 pub mod kinetic;
 pub mod layout;
 pub mod shatter;

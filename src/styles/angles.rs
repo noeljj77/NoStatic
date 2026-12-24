@@ -4,6 +4,7 @@
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
 
+use super::keyword::{self, Act, Move};
 use super::kinetic::cut;
 use super::layout::{row, width};
 use super::{Moment, ease_out, mix, strength, with};
@@ -47,6 +48,8 @@ struct Placed {
     /// Radians.
     angle: f32,
     right_to_left: bool,
+    /// What it does if it is the key word, and how long it is sung.
+    act: Option<(Act, f32)>,
 }
 
 /// Where a part of the phrase goes: under what is there already, or standing
@@ -222,6 +225,12 @@ pub fn lay_out(cue: &Cue, energy: f32, screen: [f32; 2], fonts: &mut Fonts) -> L
             words: placed,
         });
     }
+    let mut all: Vec<&mut Placed> = phrases.iter_mut().flat_map(|p| &mut p.words).collect();
+    let rooms: Vec<f32> = all.iter().map(|word| word.size * word.half[0]).collect();
+    if let Some((index, act)) = keyword::choose(cue, &rooms, energy) {
+        let word = &cue.words[index];
+        all[index].act = Some((act, (word.end - word.start) as f32));
+    }
     Layout { phrases }
 }
 
@@ -286,6 +295,7 @@ fn arrange(
                 size,
                 angle,
                 right_to_left: right_to_left(words[index]).unwrap_or(rtl),
+                act: None,
             });
         }
     }
@@ -314,6 +324,8 @@ pub fn draw(layout: &Layout, moment: &Moment, sprites: &mut Vec<Sprite>) {
     let arrive = mix(0.42, 0.22, energy);
     let leave = leave_seconds(energy);
     let centre = [moment.size[0] / 2.0, moment.size[1] * MIDDLE];
+    let mut behind = Vec::new();
+    let first = sprites.len();
     for phrase in &layout.phrases {
         let since = |time: f64| (moment.position - time) as f32;
         let going = (since(phrase.leaves) / leave).clamp(0.0, 1.0);
@@ -335,8 +347,14 @@ pub fn draw(layout: &Layout, moment: &Moment, sprites: &mut Vec<Sprite>) {
                 .words
                 .get(index + 1)
                 .map_or(0.0, |next| ease_out(since(next.comes) / 0.5));
-            let bright = mix(1.0, PAST, past);
-            sprite.fade(here * here * bright * (1.0 - going) * (1.0 - going));
+            // The key word stays bright.
+            let bright = if word.act.is_some() {
+                1.0
+            } else {
+                mix(1.0, PAST, past)
+            };
+            let shown = here * here * bright * (1.0 - going) * (1.0 - going);
+            sprite.fade(shown);
             sprite.scale = block * (0.7 + 0.3 * here);
             let way = if index % 2 == 0 { 1.0 } else { -1.0 };
             sprite.angle = word.angle + way * TWIST * (1.0 - here);
@@ -344,9 +362,24 @@ pub fn draw(layout: &Layout, moment: &Moment, sprites: &mut Vec<Sprite>) {
             sprite.at = [0, 1].map(|axis| {
                 centre[axis] + (word.middle[axis] - centre[axis]) * block - word.half[axis]
             });
+            if let Some((act, sung)) = word.act {
+                let moved = Move {
+                    look,
+                    screen: moment.size,
+                    middle: [0, 1].map(|axis| sprite.at[axis] + word.half[axis]),
+                    age,
+                    sung,
+                    exact: moment.cue.exact,
+                    energy,
+                    shown,
+                };
+                keyword::play(act, &mut sprite, &moved, &mut behind);
+            }
             sprites.push(sprite);
         }
     }
+    // Copies go behind all the words.
+    sprites.splice(first..first, behind);
 }
 
 #[cfg(test)]
