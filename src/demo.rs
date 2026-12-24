@@ -40,11 +40,13 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
     let none = timing::script(&Lyrics::default());
     // Each song gets its own colours, so use a different one every time.
     let runs = [
-        ("paper-glow", 0, 1, Style::Glow, &words, &SAVE_AT[..]),
-        ("paper-kinetic", 0, 4, Style::Kinetic, &words, &SAVE_AT[..]),
-        ("paper-ink", 0, 5, Style::Ink, &words, &SOME[..]),
-        ("paper-shatter", 0, 3, Style::Shatter, &words, &SAVE_AT[..]),
-        ("paper-empty", 0, 3, Style::Glow, &none, &EMPTY[..]),
+        ("midnight-angles", 0, 1, Style::Angles, &words, &SAVE_AT[..]),
+        ("midnight-empty", 0, 2, Style::Angles, &none, &EMPTY[..]),
+        ("paper-glow", 1, 1, Style::Glow, &words, &SAVE_AT[..]),
+        ("paper-kinetic", 1, 4, Style::Kinetic, &words, &SAVE_AT[..]),
+        ("paper-ink", 1, 5, Style::Ink, &words, &SOME[..]),
+        ("paper-shatter", 1, 3, Style::Shatter, &words, &SAVE_AT[..]),
+        ("paper-empty", 1, 3, Style::Glow, &none, &EMPTY[..]),
     ];
     std::thread::scope(|threads| {
         let start = |(name, scene, song, style, script, save_at)| {

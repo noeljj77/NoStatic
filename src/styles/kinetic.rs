@@ -46,9 +46,8 @@ struct Placed {
 }
 
 /// Cuts a line into phrases that are short enough to be huge, and long enough
-/// to be read.
-fn cut(cue: &Cue, words: &[&str], energy: f32) -> Vec<Range<usize>> {
-    let least = if energy > 0.6 { 3 } else { 4 };
+/// to be read. It starts with phrases of `least` words at most.
+pub fn cut(cue: &Cue, words: &[&str], least: usize) -> Vec<Range<usize>> {
     let most = words.len().max(least);
     let quick = |phrases: &Vec<Range<usize>>| {
         let starts = phrases.iter().map(|phrase| cue.words[phrase.start].start);
@@ -66,7 +65,7 @@ pub fn lay_out(cue: &Cue, energy: f32, screen: [f32; 2], fonts: &mut Fonts) -> L
     let words: Vec<String> = typed.iter().map(|word| word.to_uppercase()).collect();
     let words: Vec<&str> = words.iter().map(|word| &**word).collect();
     let rtl = right_to_left(&cue.text).unwrap_or(false);
-    let ranges = cut(cue, &typed, energy);
+    let ranges = cut(cue, &typed, if energy > 0.6 { 3 } else { 4 });
     let mut laid_out = Layout {
         phrases: Vec::new(),
         rtl,

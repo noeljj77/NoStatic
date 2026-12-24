@@ -1,5 +1,6 @@
 //! Ways for words to appear, live and leave. Any scene can use any of them.
 
+pub mod angles;
 pub mod block;
 pub mod drift;
 pub mod glow;
@@ -26,6 +27,7 @@ const MOST_RETURNS: u32 = 4;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Style {
     #[default]
+    Angles,
     Glow,
     Kinetic,
     Drift,
@@ -34,7 +36,8 @@ pub enum Style {
 }
 
 impl Style {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Angles,
         Self::Glow,
         Self::Kinetic,
         Self::Drift,
@@ -49,6 +52,7 @@ impl Style {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Angles => "Angles",
             Self::Glow => "Glow",
             Self::Kinetic => "Kinetic",
             Self::Drift => "Drift",
@@ -60,7 +64,7 @@ impl Style {
     /// How long a line takes to leave, in seconds. A quiet one takes longer.
     fn leave_seconds(self, energy: f32) -> f32 {
         let (quiet, loud) = match self {
-            Self::Glow | Self::Kinetic => (0.45, 0.26),
+            Self::Angles | Self::Glow | Self::Kinetic => (0.45, 0.26),
             Self::Drift => (0.75, 0.45),
             Self::Ink => (0.8, 0.45),
             Self::Shatter => (0.75, 0.55),
@@ -102,6 +106,7 @@ struct Performance {
 enum Layout {
     Block(Block),
     Kinetic(kinetic::Layout),
+    Angles(angles::Layout),
 }
 
 /// What a style needs to know to draw a line.
@@ -156,6 +161,7 @@ impl Layout {
     ) -> Self {
         let plan = match style {
             Style::Kinetic => return Self::Kinetic(kinetic::lay_out(cue, energy, size, fonts)),
+            Style::Angles => return Self::Angles(angles::lay_out(cue, energy, size, fonts)),
             Style::Glow => glow::plan(look),
             Style::Drift => drift::plan(look),
             Style::Ink => ink::plan(look),
@@ -168,17 +174,19 @@ impl Layout {
         match self {
             Self::Block(block) => block.prepare(sprites),
             Self::Kinetic(layout) => kinetic::prepare(layout, sprites),
+            Self::Angles(layout) => angles::prepare(layout, sprites),
         }
     }
 
     fn draw(&self, style: Style, moment: &Moment, sprites: &mut Vec<Sprite>) {
         match self {
             Self::Kinetic(layout) => kinetic::draw(layout, moment, sprites),
+            Self::Angles(layout) => angles::draw(layout, moment, sprites),
             Self::Block(block) => match style {
                 Style::Drift => drift::draw(block, moment, sprites),
                 Style::Ink => ink::draw(block, moment, sprites),
                 Style::Shatter => shatter::draw(block, moment, sprites),
-                Style::Glow | Style::Kinetic => glow::draw(block, moment, sprites),
+                Style::Glow | Style::Kinetic | Style::Angles => glow::draw(block, moment, sprites),
             },
         }
     }
@@ -425,6 +433,18 @@ mod tests {
                                 && sprite.anchor == Anchor::Baseline
                         }) {
                             let shape = fonts.measure(&sprite.text, sprite.face);
+                            // A word on its side is as tall as it was long.
+                            if sprite.angle.abs() > 1.0 {
+                                let half = shape.advance * sprite.size / 2.0;
+                                let middle =
+                                    [sprite.at[0] + half, sprite.at[1] - 0.3 * sprite.size];
+                                let long = half * sprite.scale;
+                                let thick =
+                                    (-shape.top - 0.3).max(shape.bottom + 0.3) * sprite.size;
+                                assert!(middle[1] - long >= 0.0 && middle[1] + long <= size[1]);
+                                assert!(middle[0] - thick >= 0.0 && middle[0] + thick <= size[0]);
+                                continue;
+                            }
                             let half = shape.advance * sprite.size / 2.0;
                             let centre = sprite.at[0] + half;
                             let far = (centre - size[0] / 2.0).abs() + half * sprite.scale;

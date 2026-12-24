@@ -1,6 +1,7 @@
 //! Scenes, and what every scene is given each frame.
 
 pub mod debug;
+pub mod midnight;
 pub mod paper;
 
 use std::sync::Arc;
@@ -46,8 +47,10 @@ pub trait Scene {
 type Make = fn(&wgpu::Device, &wgpu::Queue, wgpu::TextureFormat) -> Box<dyn Scene>;
 
 /// Every scene, in the order the arrow keys go through them.
-pub const SCENES: [Make; 1] =
-    [|device, queue, format| Box::new(paper::PaperScene::new(device, queue, format))];
+pub const SCENES: [Make; 2] = [
+    |device, _, format| Box::new(midnight::MidnightScene::new(device, format)),
+    |device, queue, format| Box::new(paper::PaperScene::new(device, queue, format)),
+];
 
 /// All the scenes, and which one is showing.
 pub struct Stage {
