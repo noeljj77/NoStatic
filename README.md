@@ -45,6 +45,7 @@ cargo run --release
 | F | Full screen on or off |
 | Esc | Leave full screen, then quit |
 | Left / Right | Previous or next scene |
+| A | Pick a scene for each song by itself, on or off |
 | L | Next lyric style, remembered for each scene |
 | H | Hide or show lyrics |
 | `[` / `]` | Lyrics earlier or later, remembered for each song |

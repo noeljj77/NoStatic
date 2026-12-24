@@ -215,6 +215,10 @@ impl Scene for RainScene {
         Style::Ink
     }
 
+    fn lively(&self) -> f32 {
+        0.12
+    }
+
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
         let [width, tall] = canvas.size;
         if (width / tall - self.wide).abs() > 0.001 {

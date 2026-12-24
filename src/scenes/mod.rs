@@ -1,5 +1,6 @@
 //! Scenes, and what every scene is given each frame.
 
+pub mod auto;
 pub mod cassette;
 pub mod debug;
 pub mod midnight;
@@ -40,6 +41,9 @@ pub trait Scene {
 
     /// The lyric style that suits it best.
     fn style(&self) -> Style;
+
+    /// How lively the songs are that it suits best, from 0 to 1.
+    fn lively(&self) -> f32;
 
     /// Draws everything, words included.
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer);
@@ -92,6 +96,21 @@ impl Stage {
     pub fn next_style(&mut self) {
         let style = &mut self.scenes[self.showing].1;
         *style = style.next();
+    }
+
+    /// The number of the scene that is showing.
+    pub fn showing(&self) -> usize {
+        self.showing
+    }
+
+    /// Shows a scene that suits a song.
+    pub fn suit(&mut self, lively: f32, song: u64) {
+        let scenes: Vec<f32> = self
+            .scenes
+            .iter()
+            .map(|(scene, _)| scene.lively())
+            .collect();
+        self.showing = auto::pick(&scenes, lively, song);
     }
 
     pub fn next(&mut self) {

@@ -294,6 +294,10 @@ impl Scene for CassetteScene {
         Style::Kinetic
     }
 
+    fn lively(&self) -> f32 {
+        0.9
+    }
+
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
         let small = self.small(canvas);
         let (size, view) = (small.size, small.view.clone());

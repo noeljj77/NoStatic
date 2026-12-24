@@ -481,6 +481,10 @@ impl Scene for SpaceScene {
         Style::Drift
     }
 
+    fn lively(&self) -> f32 {
+        0.32
+    }
+
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
         let colours = self.colours(input);
         self.follow(input);

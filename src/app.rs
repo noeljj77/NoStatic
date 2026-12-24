@@ -13,15 +13,19 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio::AudioFrame;
 use crate::audio::capture::Capture;
+use crate::kept::Kept;
 use crate::lyrics::finder::Places;
 use crate::lyrics::lrclib::Lrclib;
+use crate::lyrics::matching::Song;
 use crate::lyrics::source::Source;
 use crate::lyrics::store::song_id;
 use crate::player::{Event, Player};
+use crate::render::fade::Fade;
 use crate::render::gpu::{Canvas, Error, Preference};
 use crate::render::quads::QuadRenderer;
 use crate::render::screen::{Acquired, Screen};
 use crate::render::text::{Sprite, TextRenderer};
+use crate::scenes::auto::Auto;
 use crate::scenes::debug::{self, DebugScene};
 use crate::scenes::{SceneInput, Stage};
 use crate::stats::Stats;
@@ -137,6 +141,10 @@ struct View {
     quads: QuadRenderer,
     text: TextRenderer,
     stage: Stage,
+    auto: Auto,
+    fade: Fade,
+    /// The scene in the last frame.
+    shown: usize,
     lyrics_hidden: bool,
     debug: DebugScene,
     show_debug: bool,
@@ -150,6 +158,8 @@ struct View {
     pointer: Pointer,
     pace: Pace,
     started: Instant,
+    /// When the last frame was drawn, in seconds.
+    last: f32,
     stats: Stats,
 }
 
@@ -179,12 +189,15 @@ impl View {
             cache: data.as_ref().map(|data| data.join("lyrics")),
             online,
         };
+        let auto = Auto::new(Kept::load(
+            data.as_ref().map(|data| data.join("songs.json")),
+        ));
         let player = Player::start(places, data.map(|data| data.join("timing.json")))?;
         let mut view = Self {
             options,
-            screen,
-            quads,
-            text,
+            auto,
+            fade: Fade::new(&screen.gpu.device, screen.format()),
+            shown: stage.showing(),
             stage,
             lyrics_hidden: false,
             debug: DebugScene::default(),
@@ -198,7 +211,11 @@ impl View {
             pointer: Pointer::new(),
             pace: Pace::Running,
             started: Instant::now(),
+            last: 0.0,
             stats: Stats::default(),
+            quads,
+            text,
+            screen,
             window,
         };
         view.draw()?;
@@ -211,6 +228,7 @@ impl View {
         let minimised = width == 0 || height == 0;
         if !minimised {
             self.screen.resize([width, height]);
+            self.fade.stop();
         }
         if minimised != matches!(self.pace, Pace::Minimised) {
             self.capture.set_active(!minimised);
@@ -237,12 +255,23 @@ impl View {
                 self.notice.show(self.stage.style().name(), self.time());
             }
             Key::Named(NamedKey::ArrowRight) => {
+                self.auto.switch(false);
                 self.stage.next();
                 self.notice.show(self.stage.scene().name(), self.time());
             }
             Key::Named(NamedKey::ArrowLeft) => {
+                self.auto.switch(false);
                 self.stage.previous();
                 self.notice.show(self.stage.scene().name(), self.time());
+            }
+            Key::Character("a" | "A") => {
+                self.auto.switch(!self.auto.on);
+                let text = if self.auto.on {
+                    "Auto\nThe scene follows each song"
+                } else {
+                    "Auto off"
+                };
+                self.notice.show(text, self.time());
             }
             Key::Character("h" | "H") => {
                 self.lyrics_hidden = !self.lyrics_hidden;
@@ -278,7 +307,15 @@ impl View {
     fn follow_player(&mut self) {
         for event in self.player.update() {
             let text = match event {
-                Event::SongStarted(song) => format!("{}\n{}", song.title, song.artist),
+                Event::SongStarted(song) => {
+                    // The length can still change, so leave it out.
+                    let duration = None;
+                    self.auto.song_started(song_id(&Song {
+                        duration,
+                        ..song.clone()
+                    }));
+                    format!("{}\n{}", song.title, song.artist)
+                }
                 // `ui::waiting` keeps these on screen for as long as they are true.
                 Event::Lyrics(_) => continue,
             };
@@ -313,12 +350,17 @@ impl View {
 
         let time = self.time();
         let size = self.screen.size().map(|side| side as f32);
+        let song = self.player.song().map_or(0, song_id);
+        if let Some(lively) = self.auto.hear(time - self.last, &self.audio) {
+            self.stage.suit(lively, song);
+        }
+        self.last = time;
         let message = self.message(time, size);
         let moment = self.player.moment();
         let input = SceneInput {
             time,
             audio: self.audio,
-            song: self.player.song().map_or(0, song_id),
+            song,
             style: self.stage.style(),
             lyrics_hidden: self.lyrics_hidden,
             position: moment.position,
@@ -345,7 +387,12 @@ impl View {
             let quads = self.debug.draw(&input, canvas.size, &notes);
             self.quads.draw(&canvas, debug::BACKGROUND, quads);
         } else {
+            if self.shown != self.stage.showing() {
+                self.shown = self.stage.showing();
+                self.fade.start(&canvas, time);
+            }
             self.stage.scene().draw(&input, &canvas, &mut self.text);
+            self.fade.draw(&canvas, time);
             self.text.draw(&canvas, message.as_slice());
         }
         self.screen.present(frame);

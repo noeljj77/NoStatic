@@ -1,5 +1,6 @@
 //! Everything that talks to the GPU.
 
+pub mod fade;
 pub mod flash;
 pub mod fonts;
 pub mod gpu;

@@ -186,6 +186,10 @@ impl Scene for MidnightScene {
         Style::Angles
     }
 
+    fn lively(&self) -> f32 {
+        0.5
+    }
+
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
         let uniforms = self.follow(input, canvas.size);
         let bytes = bytemuck::bytes_of(&uniforms);

@@ -1,11 +1,10 @@
 //! Brings together the song, its position and its lyrics.
 
-use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::kept::Kept;
 use crate::lyrics::finder::{Finder, Places, Status};
 use crate::lyrics::matching::{Song, cut_short, same_length};
 use crate::lyrics::store::song_id;
@@ -39,7 +38,8 @@ pub struct Player {
     song: Option<Song>,
     status: Option<Status>,
     script: Script,
-    nudges: Nudges,
+    /// How much sooner each song's lyrics should be, in milliseconds.
+    nudges: Kept<i32>,
 }
 
 impl Player {
@@ -53,7 +53,7 @@ impl Player {
             song: None,
             status: None,
             script: Script::new(),
-            nudges: Nudges::load(nudges),
+            nudges: Kept::load(nudges),
         })
     }
 
@@ -157,7 +157,10 @@ impl Player {
     }
 
     fn nudge_ms(&self) -> i32 {
-        self.song.as_ref().map_or(0, |song| self.nudges.get(song))
+        self.song
+            .as_ref()
+            .and_then(|song| self.nudges.get(song_id(song)))
+            .unwrap_or(0)
     }
 
     /// Moves this song's lyrics by one step. Returns how much sooner they are
@@ -165,8 +168,9 @@ impl Player {
     pub fn nudge(&mut self, sooner: bool) -> Option<i32> {
         let song = self.song.as_ref()?;
         let step = if sooner { NUDGE_MS } else { -NUDGE_MS };
-        let nudge = self.nudges.get(song) + step;
-        self.nudges.set(song, nudge);
+        let nudge = self.nudges.get(song_id(song)).unwrap_or(0) + step;
+        self.nudges
+            .set(song_id(song), (nudge != 0).then_some(nudge));
         Some(nudge)
     }
 }
@@ -178,45 +182,6 @@ fn better_length(old: Option<f64>, new: Option<f64>) -> bool {
     match (old, new) {
         (Some(old), Some(new)) => !same_length(old, new) && !cut_short(new, old),
         (old, new) => old.is_none() && new.is_some(),
-    }
-}
-
-/// How much sooner each song's lyrics should be, in milliseconds.
-struct Nudges {
-    path: Option<PathBuf>,
-    songs: HashMap<String, i32>,
-}
-
-impl Nudges {
-    fn load(path: Option<PathBuf>) -> Self {
-        let text = path.as_ref().and_then(|path| fs::read(path).ok());
-        let songs = text.and_then(|text| serde_json::from_slice(&text).ok());
-        Self {
-            path,
-            songs: songs.unwrap_or_default(),
-        }
-    }
-
-    fn get(&self, song: &Song) -> i32 {
-        let id = format!("{:016x}", song_id(song));
-        self.songs.get(&id).copied().unwrap_or(0)
-    }
-
-    fn set(&mut self, song: &Song, nudge: i32) {
-        self.songs.insert(format!("{:016x}", song_id(song)), nudge);
-        self.songs.retain(|_, nudge| *nudge != 0);
-        if let Some(path) = &self.path
-            && let Err(error) = self.save(path)
-        {
-            eprintln!("Can't remember the timing for this song: {error}");
-        }
-    }
-
-    fn save(&self, path: &PathBuf) -> std::io::Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        fs::write(path, serde_json::to_vec(&self.songs)?)
     }
 }
 
@@ -232,23 +197,5 @@ mod tests {
         assert!(!better_length(Some(210.0), Some(204.0)));
         assert!(!better_length(Some(210.0), Some(211.0)));
         assert!(!better_length(Some(210.0), None));
-    }
-
-    #[test]
-    fn remembers_nudges_between_runs() {
-        let name = format!("nostatic-test-{}-nudges.json", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let song = |title: &str| Song {
-            title: title.into(),
-            ..Song::default()
-        };
-        let mut nudges = Nudges::load(Some(path.clone()));
-        nudges.set(&song("one"), -150);
-        nudges.set(&song("two"), 50);
-        nudges.set(&song("two"), 0);
-        let again = Nudges::load(Some(path.clone()));
-        assert_eq!(again.get(&song("one")), -150);
-        assert_eq!(again.songs.len(), 1);
-        fs::remove_file(path).unwrap();
     }
 }

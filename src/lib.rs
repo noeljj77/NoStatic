@@ -5,6 +5,7 @@ pub mod app;
 pub mod audio;
 pub mod bench;
 pub mod demo;
+pub mod kept;
 pub mod lyrics;
 #[cfg(windows)]
 pub mod player;

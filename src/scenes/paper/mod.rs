@@ -276,6 +276,10 @@ impl Scene for PaperScene {
         Style::Glow
     }
 
+    fn lively(&self) -> f32 {
+        0.68
+    }
+
     fn draw(&mut self, input: &SceneInput, canvas: &Canvas, text: &mut TextRenderer) {
         let colours = self.colours(input);
         let uniforms = self.follow(input, canvas.size, &colours);
