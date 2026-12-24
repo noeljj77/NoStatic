@@ -42,11 +42,16 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
     let runs = [
         ("midnight-angles", 0, 1, Style::Angles, &words, &SAVE_AT[..]),
         ("midnight-empty", 0, 2, Style::Angles, &none, &EMPTY[..]),
-        ("paper-glow", 1, 1, Style::Glow, &words, &SAVE_AT[..]),
-        ("paper-kinetic", 1, 4, Style::Kinetic, &words, &SAVE_AT[..]),
-        ("paper-ink", 1, 5, Style::Ink, &words, &SOME[..]),
-        ("paper-shatter", 1, 3, Style::Shatter, &words, &SAVE_AT[..]),
-        ("paper-empty", 1, 3, Style::Glow, &none, &EMPTY[..]),
+        ("paper-glow", 2, 1, Style::Glow, &words, &SAVE_AT[..]),
+        ("paper-kinetic", 2, 4, Style::Kinetic, &words, &SAVE_AT[..]),
+        ("paper-ink", 2, 5, Style::Ink, &words, &SOME[..]),
+        ("paper-shatter", 2, 3, Style::Shatter, &words, &SAVE_AT[..]),
+        ("paper-empty", 2, 3, Style::Glow, &none, &EMPTY[..]),
+        ("space-angles", 1, 1, Style::Angles, &words, &SOME[..]),
+        ("space-drift", 1, 1, Style::Drift, &words, &SAVE_AT[..]),
+        ("space-kinetic", 1, 4, Style::Kinetic, &words, &SAVE_AT[..]),
+        ("space-shatter", 1, 3, Style::Shatter, &words, &SAVE_AT[..]),
+        ("space-empty", 1, 2, Style::Drift, &none, &EMPTY[..]),
     ];
     std::thread::scope(|threads| {
         let start = |(name, scene, song, style, script, save_at)| {
