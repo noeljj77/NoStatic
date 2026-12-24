@@ -12,7 +12,8 @@ use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::platform::windows::IconExtWindows;
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 use crate::audio::AudioFrame;
 use crate::audio::capture::{Capture, TimedFrame};
@@ -229,6 +230,7 @@ impl View {
         // Hidden until the first frame is ready, so it never opens as a white flash.
         let attributes = Window::default_attributes()
             .with_title("NoStatic")
+            .with_window_icon(Icon::from_resource(1, None).ok())
             .with_visible(false)
             .with_inner_size(LogicalSize::new(1280, 720))
             .with_fullscreen((!options.windowed).then_some(Fullscreen::Borderless(monitor)));

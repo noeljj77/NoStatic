@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 use crate::audio::AudioFrame;
 use crate::lyrics::timing::{self, Script};
 use crate::lyrics::{Lyrics, lrc};
+use crate::render::fade::Fade;
 use crate::render::flash::FlashLimiter;
 use crate::render::gpu::{self, Canvas, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
 use crate::render::text::TextRenderer;
-use crate::scenes::{SCENES, Scene, SceneInput};
+use crate::scenes::{SCENES, Scene, SceneInput, Stage};
 
-const SIZE: [u32; 2] = [1920, 1080];
 const LYRICS: &str = include_str!("../tests/demo.lrc");
 const FRAME: f32 = 1.0 / 60.0;
 /// Frames before measuring, so that everything has been made and has settled.
@@ -35,20 +35,9 @@ impl Run {
         self.frame += 1;
         let time = self.frame as f32 * FRAME;
         let (line, next) = timing::at(&self.script, time as f64);
-        // Two beats a second.
-        let since_beat = self.frame % 30;
         let input = SceneInput {
             time,
-            audio: AudioFrame {
-                bass: 0.6,
-                mids: 0.5,
-                highs: 0.4,
-                loudness: 0.6,
-                beat: (-(since_beat as f32) * FRAME / 0.15).exp(),
-                onset: since_beat == 0,
-                energy: 0.7,
-                silent: false,
-            },
+            audio: sound(self.frame),
             style: self.scene.style(),
             position: time as f64,
             line,
@@ -59,16 +48,18 @@ impl Run {
     }
 }
 
-pub fn run(preference: Preference) -> Result<(), Error> {
+/// `height` is of a 16:9 screen, in pixels.
+pub fn run(preference: Preference, height: u32) -> Result<(), Error> {
+    let size = [height * 16 / 9, height];
     let gpu = Gpu::open(gpu::instance(), None, preference)?;
     let (device, queue) = (&gpu.device, &gpu.queue);
-    let picture = Offscreen::new(device, SIZE[0], SIZE[1]);
-    let mut limiter = FlashLimiter::new(device, offscreen::FORMAT, SIZE);
+    let picture = Offscreen::new(device, size[0], size[1]);
+    let mut limiter = FlashLimiter::new(device, offscreen::FORMAT, size);
     let canvas = Canvas {
         device,
         queue,
         view: &limiter.canvas(),
-        size: SIZE.map(|side| side as f32),
+        size: size.map(|side| side as f32),
     };
     let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
     // Each scene twice: with words, then without.
@@ -102,7 +93,7 @@ pub fn run(preference: Preference) -> Result<(), Error> {
         limiter_times.push(measure(&gpu, FRAMES, &mut show)?);
     }
 
-    println!("{}, {} x {}", gpu.name(), SIZE[0], SIZE[1]);
+    println!("{}, {} x {}", gpu.name(), size[0], size[1]);
     println!(
         "Milliseconds for each frame, the median of {} rounds\n",
         limiter_times.len()
@@ -118,6 +109,92 @@ pub fn run(preference: Preference) -> Result<(), Error> {
         median(&mut limiter_times)
     );
     Ok(())
+}
+
+/// Plays one song after another as fast as it can, changing scenes and styles,
+/// and shows how much memory it uses. This finds leaks without waiting hours.
+#[cfg(windows)]
+pub fn endure(preference: Preference, minutes: usize) -> Result<(), Error> {
+    let gpu = Gpu::open(gpu::instance(), None, preference)?;
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let size = [1280, 720];
+    let picture = Offscreen::new(device, size[0], size[1]);
+    let mut limiter = FlashLimiter::new(device, offscreen::FORMAT, size);
+    let view = limiter.canvas();
+    let canvas = Canvas {
+        device,
+        queue,
+        view: &view,
+        size: size.map(|side| side as f32),
+    };
+    let lyrics = lrc::parse(LYRICS).ok_or("the demo lyrics are broken")?;
+    let mut stage = Stage::new(device, queue, offscreen::FORMAT);
+    let mut fade = Fade::new(device, offscreen::FORMAT);
+    let mut text = TextRenderer::new(device, offscreen::FORMAT);
+    let mut script = Script::new();
+    const SONG: usize = 45 * 60;
+    println!("Minutes played   Megabytes");
+    for frame in 0..minutes * 60 * 60 {
+        let time = frame as f32 * FRAME;
+        let (song, within) = (frame / SONG, frame % SONG);
+        if within == 0 {
+            // Other words in every song, as in real life.
+            let mut lyrics = lyrics.clone();
+            for line in &mut lyrics.lines {
+                line.words.clear();
+                if !line.text.is_empty() {
+                    line.text = format!("{} {song}", line.text);
+                }
+            }
+            script = timing::script(&lyrics);
+            fade.start(&canvas, time);
+            stage.next();
+            if song % 5 == 4 {
+                stage.next_style();
+            }
+        }
+        let position = within as f64 * FRAME as f64;
+        let (line, next) = timing::at(&script, position);
+        let input = SceneInput {
+            time,
+            audio: sound(frame),
+            song: song as u64 * 7919,
+            style: stage.style(),
+            position,
+            line,
+            next,
+            ..SceneInput::default()
+        };
+        stage.scene().draw(&input, &canvas, &mut text);
+        fade.draw(&canvas, time);
+        limiter.show(device, queue, FRAME, picture.texture());
+        if frame % 30 == 0 {
+            device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })?;
+        }
+        if frame % (10 * 60 * 60) == 0 || frame + 1 == minutes * 60 * 60 {
+            let played = frame as f32 * FRAME / 60.0;
+            println!("{played:>14.0}{:>12.0}", crate::system::memory());
+        }
+    }
+    Ok(())
+}
+
+/// Two beats a second.
+fn sound(frame: usize) -> AudioFrame {
+    let since_beat = frame % 30;
+    AudioFrame {
+        bass: 0.6,
+        mids: 0.5,
+        highs: 0.4,
+        loudness: 0.6,
+        beat: (-(since_beat as f32) * FRAME / 0.15).exp(),
+        onset: since_beat == 0,
+        energy: 0.7,
+        silent: false,
+    }
 }
 
 /// Average milliseconds for each frame, until the graphics card has finished.

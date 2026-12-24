@@ -1,0 +1,41 @@
+name: Installer
+
+# By hand, or for a version tag. A tag also makes a draft release, which stays
+# private until someone publishes it.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Get Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\nostatic.iss'
+      - name: Install it, check it runs, and remove it
+        shell: pwsh
+        run: |
+          Start-Process target\installer\NoStatic-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\NoStatic"
+          $help = & "$app\nostatic.exe" --help | Out-String
+          if ($help -notmatch 'music visualiser') { throw "it doesn't run" }
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path "$app\nostatic.exe") { throw "it wasn't removed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoStatic-Setup
+          path: target/installer/NoStatic-Setup.exe
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create $env:GITHUB_REF_NAME target\installer\NoStatic-Setup.exe --draft --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

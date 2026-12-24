@@ -5,7 +5,9 @@ A full-screen music visualiser for Windows, where the lyrics are the show.
 Play music in any app and open NoStatic. It sees which song is playing, finds
 timed lyrics for it, and performs each line as it is sung.
 
-**Status:** early development.
+![Six pictures: heavy off-white words packed at right angles, a pixel street at night, writing on a rainy window, light words among stars, words drawn as outlines, and big type on green paper](docs/scenes.png)
+
+**Status:** early development. The first release isn't out yet.
 
 There are five scenes:
 
@@ -30,6 +32,18 @@ And seven lyric styles, which work in every scene:
 
 Most lyrics only have a time for each line, so the timing of single words is
 usually an estimate. Real word times are used when a file has them.
+
+## Install
+
+Once there is a release, download `NoStatic-Setup.exe` from the
+[releases page](https://github.com/noeljj77/NoStatic/releases) and open it. It
+needs Windows 10 or 11, and no administrator.
+
+Windows may say it doesn't know the app, because it isn't signed. Choose **More
+info**, then **Run anyway**, if you trust it.
+
+Remove it like any other app, in the Windows settings. Lyrics and settings stay in
+`%LOCALAPPDATA%\NoStatic` until you delete that folder.
 
 ## Build
 
@@ -95,6 +109,22 @@ uploaded.
 The only thing that leaves your PC is the title, artist, album and length of the
 song, sent to LRCLIB to find its lyrics. Switch that off in the
 settings with **Offline only**, or with `--offline`.
+
+## Speed
+
+Milliseconds to draw a frame, on a laptop's integrated Intel UHD Graphics. At 60
+frames a second there are 16.7. Every scene also needs the flash limiter.
+
+| | 3840 x 2160, with words |
+|---|---|
+| Midnight | 3.8 |
+| Rainy Window | 7.9 |
+| Deep Field | 6.0 |
+| Cassette | 1.6 |
+| Paper | 8.4 |
+| Flash limiter | 5.7 |
+
+Measure your own with `--bench`, or `--bench 2160` for a 4K screen.
 
 ## Licence
 
