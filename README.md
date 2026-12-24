@@ -7,7 +7,7 @@ timed lyrics for it, and performs each line as it is sung.
 
 ![Six pictures: heavy off-white words packed at right angles, a pixel street at night, writing on a rainy window, light words among stars, words drawn as outlines, and big type on green paper](docs/scenes.png)
 
-**Status:** early development. The first release isn't out yet.
+**Status:** early, but it works. Problems and ideas are welcome in the issues.
 
 There are five scenes:
 
@@ -35,7 +35,7 @@ usually an estimate. Real word times are used when a file has them.
 
 ## Install
 
-Once there is a release, download `NoStatic-Setup.exe` from the
+Download `NoStatic-Setup.exe` from the
 [releases page](https://github.com/noeljj77/NoStatic/releases) and open it. It
 needs Windows 10 or 11, and no administrator.
 
