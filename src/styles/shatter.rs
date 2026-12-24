@@ -7,12 +7,14 @@ use crate::render::fonts::Face;
 use crate::render::text::{Break, Sprite};
 
 const COOL_SECONDS: f64 = 0.45;
+/// The letters wait this long for the pieces of the last line to get away.
+const WAIT: f32 = 0.12;
 
 pub fn plan(_: &Look) -> Plan {
     Plan {
         face: Face::Poster,
         capitals: true,
-        largest: [0.12, 0.24],
+        largest: [0.095, 0.24],
         space: [0.86, 0.7],
         middle: 0.48,
         line_height: 1.08,
@@ -32,7 +34,7 @@ pub fn draw(block: &Block, moment: &Moment, sprites: &mut Vec<Sprite>) {
     for (index, (word, placed)) in cue.words.iter().zip(&block.words).enumerate() {
         let order = index as f32 / count;
         let mut sprite = block.sprite(placed);
-        let here = ease_out((moment.age - 0.2 * order) / arrive);
+        let here = ease_out((moment.age - WAIT - 0.2 * order) / arrive);
         moment.sing(word, &mut sprite);
         // Broken pieces lose their colour at once. Bits of bright red flying about
         // would flicker.
@@ -47,7 +49,7 @@ pub fn draw(block: &Block, moment: &Moment, sprites: &mut Vec<Sprite>) {
             sprite.broken = Some(Break {
                 gone: moment.leaving,
                 from: hit,
-                force: mix(0.7, 1.3, moment.energy.max(moment.strength())),
+                force: mix(0.65, 1.4, moment.energy.max(moment.strength())),
                 gravity: look.gravity,
             });
         }

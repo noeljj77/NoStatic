@@ -23,6 +23,16 @@ const UNSUNG: f32 = 0.5;
 const QUICKEST: f64 = 0.18;
 /// Lines that keep coming back stop getting stronger after this many times.
 const MOST_RETURNS: u32 = 4;
+/// A scene that wasn't drawn for this many seconds has been away, and its old
+/// lines with it.
+const AWAY: f32 = 0.5;
+/// Going back less than this many seconds isn't going back to hear a line
+/// again. Players often correct themselves by this much, mostly when paused.
+const NUDGE: f64 = 0.5;
+/// How strong a beat must be to break letters that have just been sung, and how
+/// many seconds they wait before any beat will do.
+const STRONG_BEAT: f32 = 0.7;
+const PATIENCE: f64 = 0.6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Style {
@@ -69,7 +79,7 @@ impl Style {
             Self::Glow | Self::Kinetic => (0.45, 0.26),
             Self::Drift => (0.75, 0.45),
             Self::Ink => (0.8, 0.45),
-            Self::Shatter => (0.75, 0.55),
+            Self::Shatter => (0.65, 0.52),
         };
         mix(quiet, loud, energy)
     }
@@ -103,6 +113,15 @@ struct Performance {
     energy: f32,
     came: f32,
     left: Option<f32>,
+    /// Seconds into the song. Once the line is leaving it carries on from where
+    /// it was, even if the song has jumped somewhere else.
+    position: f64,
+}
+
+impl Performance {
+    fn is_here(&self, cue: &Arc<Cue>) -> bool {
+        self.left.is_none() && Arc::ptr_eq(&self.cue, cue)
+    }
 }
 
 enum Layout {
@@ -207,8 +226,10 @@ struct Ready {
 #[derive(Default)]
 pub struct Performer {
     lines: Vec<Performance>,
-    /// A line that left early, and the song position where it did.
+    /// The last line that had its turn, and the song position where it left.
     done: Option<(Arc<Cue>, f64)>,
+    /// When this was last asked for words, in seconds.
+    last: f32,
     ready: Option<Ready>,
     sprites: Vec<Sprite>,
 }
@@ -224,26 +245,21 @@ impl Performer {
         // In a few steps, so that a line made ready is usually still right.
         let energy = (input.audio.energy * 4.0).round() / 4.0;
         let style = input.style;
-        let wanted = input
-            .line
-            .filter(|cue| !input.lyrics_hidden && input.position < leaves(cue, style, energy));
-        // Letters that are ready to break wait for a beat to do it.
-        if let Some(cue) = wanted
-            && style == Style::Shatter
-            && input.audio.onset
-            && input.position > sung(cue)
-        {
-            self.done = Some((cue.clone(), input.position));
+        let step = input.time - self.last;
+        self.last = input.time;
+        if step > AWAY {
+            self.lines.clear();
         }
-        let done = self.done.as_ref();
-        let wanted = wanted.filter(|cue| {
-            !done.is_some_and(|(done, at)| Arc::ptr_eq(done, cue) && input.position >= *at)
-        });
+        let wanted = self.wanted(input, energy);
         for line in &mut self.lines {
-            let same = wanted.is_some_and(|cue| Arc::ptr_eq(cue, &line.cue));
+            let same = wanted.as_ref().is_some_and(|cue| line.is_here(cue));
             if line.left.is_none() && !(same && line.style == style) {
                 line.left = Some(input.time);
             }
+            line.position = match line.left {
+                Some(_) => line.position + step as f64,
+                None => input.position,
+            };
         }
         self.lines.retain(|line| leaving(line, input.time) < 1.0);
 
@@ -254,13 +270,14 @@ impl Performer {
             }
             Some(_) => {}
             None => self.lines.extend(wanted.map(|cue| Performance {
-                cue: cue.clone(),
+                layout: Layout::new(&cue, style, look, energy, size, fonts),
+                cue,
                 style,
-                layout: Layout::new(cue, style, look, energy, size, fonts),
                 size,
                 energy,
                 came: input.time,
                 left: None,
+                position: input.position,
             })),
         }
 
@@ -270,7 +287,7 @@ impl Performer {
                 cue: &line.cue,
                 look,
                 size,
-                position: input.position,
+                position: line.position,
                 energy: line.energy,
                 beat: input.audio.beat,
                 age: input.time - line.came,
@@ -283,6 +300,48 @@ impl Performer {
             self.get_ready(cue, style, look, energy, size, fonts);
         }
         &self.sprites
+    }
+
+    /// The line that should be here, if it hasn't had its turn already.
+    fn wanted(&mut self, input: &SceneInput, energy: f32) -> Option<Arc<Cue>> {
+        let SceneInput {
+            position, style, ..
+        } = *input;
+        if matches!(self.done, Some((_, at)) if position < at - NUDGE) {
+            self.done = None;
+        }
+        let here = self.lines.iter().find(|line| line.left.is_none());
+        // Every line leaves when it was going to when it came in, however the
+        // song changes.
+        let leaves = |cue: &Arc<Cue>| {
+            let here = here.filter(|line| line.is_here(cue));
+            leaves(cue, style, here.map_or(energy, |line| line.energy))
+        };
+        // Letters may still have to be sung to the end before they can break,
+        // although the next line would like to come in.
+        let here = here.map(|line| &line.cue);
+        let held = here.filter(|cue| (cue.leaves()..leaves(cue)).contains(&position));
+        let line = held.or(input.line);
+
+        // Letters that are ready to break wait for a beat to do it.
+        let breaks = |cue: &Cue| {
+            let waited = position - sung(cue);
+            let enough = STRONG_BEAT * (1.0 - waited / PATIENCE) as f32;
+            style == Style::Shatter
+                && waited > 0.0
+                && input.audio.onset
+                && input.audio.beat >= enough
+        };
+        let over = |cue: &&Arc<Cue>| position >= leaves(cue) || breaks(cue);
+        let done = |cue: &Arc<Cue>| matches!(&self.done, Some((done, _)) if Arc::ptr_eq(done, cue));
+        let over = line.filter(over).or(here.filter(over)).cloned();
+        if let Some(cue) = over.filter(|cue| !done(cue)) {
+            self.done = Some((cue, position));
+        }
+        let done =
+            |cue: &&Arc<Cue>| matches!(&self.done, Some((done, _)) if Arc::ptr_eq(done, cue));
+        line.filter(|cue| !input.lyrics_hidden && !done(cue))
+            .cloned()
     }
 
     /// How energetic the next line will be is only a guess until it comes.
@@ -327,16 +386,16 @@ fn sung(cue: &Cue) -> f64 {
 /// The song position where a line starts to leave. It makes room for the next
 /// one, but never before it has been sung.
 fn leaves(cue: &Cue, style: Style, energy: f32) -> f64 {
+    if style == Style::Shatter {
+        // Letters wait as long as they can for a beat to break them. A last word
+        // that runs into the next line is still sung to its end.
+        return sung(cue).min(cue.end).max(cue.leaves());
+    }
     // Big blocks would cover each other. Smaller words can cross over a little.
     let share = if style == Style::Angles { 1.0 } else { 0.6 };
     let early = cue.leaves() - share * style.leave_seconds(energy) as f64;
     // A guess isn't worth crowding the next line for.
-    let sung = match (style, cue.exact) {
-        // Nothing breaks until it has been sung.
-        (Style::Shatter, _) => sung(cue),
-        (_, true) => sung(cue) - 0.1,
-        (_, false) => sung(cue) - 0.4,
-    };
+    let sung = sung(cue) - if cue.exact { 0.1 } else { 0.4 };
     early.max(sung).min(cue.leaves())
 }
 
@@ -383,9 +442,12 @@ pub fn ease_out(t: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::audio::AudioFrame;
+    use crate::lyrics::timing::Script;
     use crate::lyrics::{lrc, timing};
 
     const LYRICS: &str = include_str!("../../tests/demo.lrc");
+    const SCREEN: [f32; 2] = [1920.0, 1080.0];
+    const STEP: f64 = 1.0 / 30.0;
     const LOOK: Look = Look {
         paper: [1.0; 3],
         ink: [0.0; 3],
@@ -396,86 +458,172 @@ mod tests {
         gravity: 1.0,
     };
 
-    /// Plays the demo lyrics and calls `check` with every frame.
-    fn play(style: Style, size: [f32; 2], energy: f32, mut check: impl FnMut(f64, &[Sprite])) {
-        let script = timing::script(&lrc::parse(LYRICS).unwrap());
-        let mut fonts = Fonts::default();
-        let mut performer = Performer::default();
-        for frame in 0..60 * 15 {
-            let position = frame as f64 / 15.0;
-            let (line, next) = timing::at(&script, position);
-            let input = SceneInput {
-                time: position as f32,
+    /// A performer with a song to perform. Finding the fonts takes longer than
+    /// everything else, so make one and use it for a whole test.
+    struct Show {
+        script: Script,
+        performer: Performer,
+        fonts: Fonts,
+        style: Style,
+        size: [f32; 2],
+        audio: AudioFrame,
+        time: f32,
+    }
+
+    impl Show {
+        fn new(style: Style, lyrics: &str) -> Self {
+            Self {
+                script: timing::script(&lrc::parse(lyrics).unwrap()),
+                performer: Performer::default(),
+                fonts: Fonts::default(),
+                style,
+                size: SCREEN,
                 audio: AudioFrame {
-                    energy,
+                    energy: 0.5,
                     beat: 1.0,
                     ..AudioFrame::default()
                 },
-                style,
+                time: 0.0,
+            }
+        }
+
+        /// The next frame, wherever the song is by then.
+        fn show(&mut self, position: f64) {
+            self.time += STEP as f32;
+            let (line, next) = timing::at(&self.script, position);
+            let input = SceneInput {
+                time: self.time,
+                audio: self.audio,
+                style: self.style,
                 position,
                 line,
                 next,
                 ..SceneInput::default()
             };
-            let sprites = performer.perform(&input, &LOOK, size, &mut fonts);
-            check(position, sprites);
+            let Self {
+                performer, fonts, ..
+            } = self;
+            performer.perform(&input, &LOOK, self.size, fonts);
+        }
+
+        /// Plays part of the song, and calls `check` after every frame.
+        fn play(&mut self, from: f64, to: f64, mut check: impl FnMut(&mut Self, f64)) {
+            for frame in 0..((to - from) / STEP) as usize {
+                let position = from + frame as f64 * STEP;
+                self.show(position);
+                check(self, position);
+            }
+        }
+
+        /// The number of the line that is here, if there is one.
+        fn here(&self) -> Option<usize> {
+            let here = self.performer.lines.iter().find(|line| line.left.is_none());
+            here.map(|line| line.cue.number)
+        }
+
+        fn leaving(&self) -> impl Iterator<Item = &Performance> {
+            self.performer.lines.iter().filter(|l| l.left.is_some())
+        }
+
+        fn beat(&mut self, strength: f32) {
+            (self.audio.onset, self.audio.beat) = (strength > 0.0, strength);
         }
     }
 
-    #[test]
-    fn words_never_run_off_the_screen() {
-        for style in Style::ALL {
-            for size in [[1920.0, 1080.0], [1000.0, 1400.0], [640.0, 200.0]] {
-                for energy in [0.0, 1.0] {
-                    let mut fonts = Fonts::default();
-                    play(style, size, energy, |position, sprites| {
-                        for sprite in sprites.iter().filter(|sprite| {
-                            // Words that are arriving or leaving may overlap the edge.
-                            sprite.dissolve == 0.0
-                                && sprite.ink[3] >= 1.0
-                                && sprite.broken.is_none()
-                                && sprite.anchor == Anchor::Baseline
-                        }) {
-                            let shape = fonts.measure(&sprite.text, sprite.face);
-                            // A word on its side is as tall as it was long.
-                            if sprite.angle.abs() > 1.0 {
-                                let half = shape.advance * sprite.size / 2.0;
-                                let middle =
-                                    [sprite.at[0] + half, sprite.at[1] - 0.3 * sprite.size];
-                                let long = half * sprite.scale;
-                                let thick =
-                                    (-shape.top - 0.3).max(shape.bottom + 0.3) * sprite.size;
-                                assert!(middle[1] - long >= 0.0 && middle[1] + long <= size[1]);
-                                assert!(middle[0] - thick >= 0.0 && middle[0] + thick <= size[0]);
-                                continue;
-                            }
-                            let half = shape.advance * sprite.size / 2.0;
-                            let centre = sprite.at[0] + half;
-                            let far = (centre - size[0] / 2.0).abs() + half * sprite.scale;
-                            let name =
-                                format!("{} at {position:.2} {style:?} {size:?}", sprite.text);
-                            assert!(far <= size[0] / 2.0, "{name}: {far}");
-                            assert!(sprite.at[1] + shape.top * sprite.size >= 0.0, "{name}");
+    fn stays_on_screen(style: Style) {
+        let mut show = Show::new(style, LYRICS);
+        // Words that were sung a moment ago are a little fainter in Angles.
+        let shown = if style == Style::Angles { 0.7 } else { 1.0 };
+        for size in [SCREEN, [1000.0, 1400.0], [640.0, 200.0]] {
+            for energy in [0.0, 1.0] {
+                show.performer = Performer::default();
+                (show.size, show.audio.energy) = (size, energy);
+                let mut seen = 0;
+                show.play(0.0, 45.0, |show, position| {
+                    let sprites = &show.performer.sprites;
+                    for sprite in sprites.iter().filter(|sprite| {
+                        // Words that are arriving or leaving may overlap the edge.
+                        sprite.dissolve == 0.0
+                            && sprite.ink[3] >= shown
+                            && sprite.broken.is_none()
+                            && sprite.anchor == Anchor::Baseline
+                    }) {
+                        seen += 1;
+                        let shape = show.fonts.measure(&sprite.text, sprite.face);
+                        let half = shape.advance * sprite.size / 2.0;
+                        // A word on its side is as tall as it was long.
+                        if sprite.angle.abs() > 1.0 {
+                            let middle = [sprite.at[0] + half, sprite.at[1] - 0.3 * sprite.size];
+                            let long = half * sprite.scale;
+                            let thick = (-shape.top - 0.3).max(shape.bottom + 0.3) * sprite.size;
+                            let inside = |middle: f32, half: f32, side: f32| {
+                                middle - half >= 0.0 && middle + half <= side
+                            };
                             assert!(
-                                sprite.at[1] + shape.bottom * sprite.size <= size[1],
-                                "{name}"
+                                inside(middle[1], long, size[1])
+                                    && inside(middle[0], thick, size[0]),
+                                "{} at {position:.2} {size:?}",
+                                sprite.text
                             );
+                            continue;
                         }
-                    });
-                }
+                        let centre = sprite.at[0] + half;
+                        let far = (centre - size[0] / 2.0).abs() + half * sprite.scale;
+                        let top = sprite.at[1] + shape.top * sprite.size;
+                        let bottom = sprite.at[1] + shape.bottom * sprite.size;
+                        assert!(
+                            far <= size[0] / 2.0 && top >= 0.0 && bottom <= size[1],
+                            "{} at {position:.2} {style:?} {size:?}: {far} {top} {bottom}",
+                            sprite.text
+                        );
+                    }
+                });
+                assert!(seen > 1_000);
             }
         }
     }
 
+    // One test for each style, so they can run at the same time.
+    #[test]
+    fn angles_never_runs_off_the_screen() {
+        stays_on_screen(Style::Angles);
+    }
+
+    #[test]
+    fn glow_never_runs_off_the_screen() {
+        stays_on_screen(Style::Glow);
+    }
+
+    #[test]
+    fn kinetic_never_runs_off_the_screen() {
+        stays_on_screen(Style::Kinetic);
+    }
+
+    #[test]
+    fn drift_never_runs_off_the_screen() {
+        stays_on_screen(Style::Drift);
+    }
+
+    #[test]
+    fn ink_never_runs_off_the_screen() {
+        stays_on_screen(Style::Ink);
+    }
+
+    #[test]
+    fn shatter_never_runs_off_the_screen() {
+        stays_on_screen(Style::Shatter);
+    }
+
     #[test]
     fn words_leave_completely_in_a_gap() {
+        let mut show = Show::new(Style::Glow, LYRICS);
         for style in Style::ALL {
+            show.performer = Performer::default();
+            show.style = style;
             let mut seen = 0;
-            play(style, [1920.0, 1080.0], 0.5, |position, sprites| {
-                let showing = sprites
-                    .iter()
-                    .filter(|sprite| sprite.dissolve < 1.0 && sprite.ink[3] > 0.0)
-                    .count();
+            show.play(0.0, 60.0, |show, position| {
+                let visible = |sprite: &&Sprite| sprite.dissolve < 1.0 && sprite.ink[3] > 0.0;
+                let showing = show.performer.sprites.iter().filter(visible).count();
                 if (23.0..24.8).contains(&position) || position > 55.0 {
                     assert_eq!(showing, 0, "{style:?} at {position:.2}");
                 }
@@ -487,20 +635,209 @@ mod tests {
 
     #[test]
     fn a_whole_line_can_be_read_before_it_leaves() {
-        // Glow keeps every word of the line up from its start to its end.
+        let mut show = Show::new(Style::Glow, LYRICS);
+        // Kinetic shows a phrase at a time. The others keep every word of the
+        // line up from its start to its end.
+        for style in [Style::Glow, Style::Drift, Style::Ink, Style::Shatter] {
+            show.performer = Performer::default();
+            show.style = style;
+            show.play(0.0, 45.0, |show, position| {
+                let Some(cue) = timing::at(&show.script, position).0 else {
+                    return;
+                };
+                if position < cue.enters() + 1.4 || position >= leaves(cue, style, 0.5) {
+                    return;
+                }
+                for word in &cue.words {
+                    let word = match style {
+                        Style::Shatter => cue.word(word).to_uppercase(),
+                        _ => cue.word(word).to_string(),
+                    };
+                    let whole = |sprite: &Sprite| {
+                        sprite.text == word
+                            && (sprite.dissolve, sprite.bleed) == (0.0, 0.0)
+                            && sprite.blur < 0.01
+                            && sprite.ink[3] > 0.99
+                            && sprite.broken.is_none()
+                    };
+                    let found = show.performer.sprites.iter().any(whole);
+                    assert!(found, "{word} at {position:.2} {style:?}");
+                }
+            });
+        }
+    }
+
+    /// The last word of the first line is sung until the second one starts.
+    const CROWDED: &str = "[00:01.00]<00:01.00>slow <00:01.50>river <00:03.00>\n\
+                           [00:03.00]we wait\n[00:09.00]";
+
+    #[test]
+    fn letters_break_on_a_beat_but_never_before_they_are_sung() {
+        let mut show = Show::new(Style::Shatter, LYRICS);
+        for lyrics in [LYRICS, CROWDED] {
+            show.script = timing::script(&lrc::parse(lyrics).unwrap());
+            for beats in [false, true] {
+                show.performer = Performer::default();
+                show.beat(if beats { 1.0 } else { 0.0 });
+                let mut broken = 0;
+                show.play(0.0, 45.0, |show, position| {
+                    let step = show.time;
+                    for line in show.leaving().filter(|line| line.left == Some(step)) {
+                        let cue = &line.cue;
+                        broken += 1;
+                        // With a beat all the time it is right after the last
+                        // word. Without any, when the line has to go.
+                        let goes = if beats { sung(cue) } else { cue.leaves() };
+                        let goes = goes.max(sung(cue));
+                        assert!(position >= goes, "{} {position}", cue.text);
+                        assert!(position < goes + 2.1 * STEP, "{} {position}", cue.text);
+                    }
+                });
+                assert_eq!(broken, show.script.len());
+            }
+        }
+    }
+
+    #[test]
+    fn letters_wait_longer_for_a_weak_beat() {
+        // Sung by 4.0, and stays until 6.85.
+        let lyrics = "[00:01.00]<00:01.00>slow <00:02.00>river <00:04.00>\n[00:09.00]";
+        let mut show = Show::new(Style::Shatter, lyrics);
+        for (strength, breaks) in [(1.0, 4.1), (0.4, 4.3)] {
+            show.performer = Performer::default();
+            show.beat(0.0);
+            show.play(0.0, 4.05, |_, _| ());
+            show.beat(strength);
+            show.play(4.05, breaks - 0.08, |show, position| {
+                assert!(strength > 0.5 || show.here() == Some(0), "{position}");
+            });
+            show.play(breaks - 0.08, 5.0, |show, position| {
+                assert!(position < breaks || show.here().is_none(), "{position}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_line_that_had_its_turn_only_returns_for_a_real_step_back() {
+        for beats in [0.0, 1.0] {
+            let mut show = Show::new(Style::Glow, LYRICS);
+            for style in Style::ALL {
+                show.performer = Performer::default();
+                (show.style, show.audio.energy) = (style, 0.5);
+                show.beat(beats);
+                let mut position = 25.0;
+                while position < 26.0 || show.here().is_some() {
+                    show.show(position);
+                    position += STEP;
+                }
+                // The player corrects itself, stays there, and gets louder.
+                show.beat(0.0);
+                for energy in [0.0, 0.5, 1.0] {
+                    show.audio.energy = energy;
+                    for back in [0.05, 0.2, 0.4] {
+                        show.show(position - back);
+                        assert_eq!(show.here(), None, "{style:?} {back}");
+                    }
+                }
+                show.show(25.2);
+                assert_eq!(show.here(), Some(7), "{style:?}");
+                // And it isn't cut short the second time.
+                show.play(25.2, 27.4, |show, position| {
+                    assert_eq!(show.here(), Some(7), "{style:?} {position}");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_leaves_once_however_the_energy_changes() {
+        let mut show = Show::new(Style::Glow, LYRICS);
+        for style in Style::ALL {
+            show.performer = Performer::default();
+            show.style = style;
+            let mut came = Vec::new();
+            show.play(0.0, 45.0, |show, position| {
+                show.audio.energy = (position * 7.0).sin().abs() as f32;
+                for line in &show.performer.lines {
+                    let this = (line.cue.number, line.came.to_bits());
+                    if !came.contains(&this) {
+                        came.push(this);
+                    }
+                }
+            });
+            assert_eq!(came.len(), show.script.len(), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn old_lines_are_gone_when_a_scene_comes_back() {
+        let mut show = Show::new(Style::Drift, LYRICS);
+        show.play(4.0, 5.0, |_, _| ());
+        show.time += 5.0;
+        show.show(10.5);
+        assert_eq!(show.here(), Some(3));
+        assert_eq!(show.leaving().count(), 0);
+    }
+
+    #[test]
+    fn a_leaving_line_stays_sung_when_the_song_jumps() {
+        let mut show = Show::new(Style::Glow, LYRICS);
+        for style in Style::ALL {
+            show.performer = Performer::default();
+            show.style = style;
+            show.play(26.0, 27.4, |_, _| ());
+            // A long way back, to another line.
+            show.show(4.5);
+            assert_eq!(show.here(), Some(1));
+            let left = show.leaving().next().expect("it should still be leaving");
+            assert!((27.3..27.5).contains(&left.position), "{style:?}");
+            let sprites = show.performer.sprites.iter();
+            let mut first = sprites.filter(|sprite| sprite.text.eq_ignore_ascii_case("river,"));
+            assert!(
+                first.next().is_some_and(|word| word.lit == 1.0),
+                "{style:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chorus_comes_back_the_same_and_a_little_stronger() {
         let script = timing::script(&lrc::parse(LYRICS).unwrap());
-        play(Style::Glow, [1920.0, 1080.0], 0.5, |position, sprites| {
-            let Some(cue) = timing::at(&script, position).0 else {
-                return;
-            };
-            if position < cue.enters() + 1.0 || position >= leaves(cue, Style::Glow, 0.5) {
-                return;
+        let chorus: Vec<_> = script
+            .iter()
+            .filter(|cue| cue.look == script[7].look)
+            .collect();
+        assert_eq!(chorus.len(), 3);
+        let mut fonts = Fonts::default();
+        for style in [Style::Glow, Style::Drift, Style::Ink, Style::Shatter] {
+            let mut last: Option<Block> = None;
+            for cue in &chorus {
+                let layout = Layout::new(cue, style, &LOOK, 0.0, SCREEN, &mut fonts);
+                let Layout::Block(block) = layout else {
+                    panic!("{style:?} has blocks");
+                };
+                if let Some(last) = last {
+                    assert!(block.size > last.size, "{style:?}");
+                    for (word, before) in block.words.iter().zip(&last.words) {
+                        for axis in [0, 1] {
+                            let now = (word.at[axis] - block.middle[axis]) / block.size;
+                            let then = (before.at[axis] - last.middle[axis]) / last.size;
+                            assert!((now - then).abs() < 0.01, "{style:?} {}", word.text);
+                        }
+                    }
+                }
+                last = Some(block);
             }
-            for word in &cue.words {
-                let word = cue.word(word);
-                let whole = |sprite: &&Sprite| sprite.text == word && sprite.dissolve == 0.0;
-                assert!(sprites.iter().any(|s| whole(&s)), "{word} at {position:.2}");
-            }
-        });
+        }
+    }
+
+    #[test]
+    fn every_style_gets_its_turn() {
+        let mut style = Style::default();
+        for expected in Style::ALL {
+            assert_eq!(style, expected);
+            style = style.next();
+        }
+        assert_eq!(style, Style::default());
     }
 }

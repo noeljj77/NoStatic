@@ -57,6 +57,7 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
         ("rain-kinetic", 1, 2, Style::Kinetic, &words, &SAVE_AT[..]),
         ("rain-glow", 1, 3, Style::Glow, &words, &SAVE_AT[..]),
         ("rain-empty", 1, 4, Style::Ink, &none, &EMPTY[..]),
+        ("paper-drift", 3, 2, Style::Drift, &words, &SOME[..]),
     ];
     std::thread::scope(|threads| {
         let start = |(name, scene, song, style, script, save_at)| {

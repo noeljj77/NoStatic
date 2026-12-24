@@ -7,8 +7,9 @@ use bytemuck::{Pod, Zeroable};
 use super::fonts::{Face, Fonts, Picture};
 use super::gpu::Canvas;
 
-/// Text not used for this many frames is forgotten.
-const FORGET_AFTER: u64 = 600;
+/// Text not used the last this many times something was drawn is forgotten. That
+/// happens twice a frame: once for the scene, and once for messages over it.
+const FORGET_AFTER: u64 = 1200;
 /// The most pieces of text on screen at once.
 const MOST: usize = 2048;
 /// The size of the pieces letters break into, in font sizes.
@@ -69,6 +70,8 @@ pub struct Sprite {
     pub dissolve: f32,
     /// 0 is sharp, 1 is a cloud of ink.
     pub bleed: f32,
+    /// 0 is sharp, 1 is far out of focus.
+    pub blur: f32,
     pub broken: Option<Break>,
     pub right_to_left: bool,
 }
@@ -93,6 +96,7 @@ impl Sprite {
             soft: 0.1,
             dissolve: 0.0,
             bleed: 0.0,
+            blur: 0.0,
             broken: None,
             right_to_left: false,
         }
@@ -123,8 +127,9 @@ struct Instance {
     halo: [f32; 4],
     /// Lit, soft, dissolve and size.
     burn: [f32; 4],
-    /// Where the word starts and ends across the picture, in reading order.
-    span: [f32; 2],
+    /// Where the word starts and ends across the picture, in reading order, then
+    /// how far out of focus it is.
+    span: [f32; 3],
     /// Bleed, how far it has broken, then the force and gravity.
     state: [f32; 4],
     /// Where it was hit, from the pivot, then which piece this is.
@@ -164,9 +169,11 @@ pub struct TextRenderer {
     viewport: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     instances: wgpu::Buffer,
-    /// Each with the last frame it was used. `None` if there is nothing to see.
+    /// Each with the last drawing it was used in. `None` if there is nothing to
+    /// see.
     printed: HashMap<Key, (u64, Option<Printed>)>,
-    frame: u64,
+    /// How many times something was drawn.
+    drawings: u64,
 }
 
 impl TextRenderer {
@@ -184,7 +191,7 @@ impl TextRenderer {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-                        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x2,
+                        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x3,
                         8 => Float32x4, 9 => Float32x4,
                     ],
                 })],
@@ -246,14 +253,14 @@ impl TextRenderer {
             bindings,
             instances,
             printed: HashMap::new(),
-            frame: 0,
+            drawings: 0,
         }
     }
 
     /// Draws over what is already on the canvas. Text that can't be seen yet is
     /// made ready, a piece each frame, so it can appear later without a stutter.
     pub fn draw(&mut self, canvas: &Canvas, sprites: &[Sprite]) {
-        self.frame += 1;
+        self.drawings += 1;
         let mut instances = Vec::new();
         let mut keys = Vec::new();
         let mut made_ready = false;
@@ -266,12 +273,12 @@ impl TextRenderer {
                 }
                 made_ready |= !visible;
                 let printed = self.print(canvas, &key);
-                self.printed.insert(key.clone(), (self.frame, printed));
+                self.printed.insert(key.clone(), (self.drawings, printed));
             }
             let Some((used, printed)) = self.printed.get_mut(&key) else {
                 continue;
             };
-            *used = self.frame;
+            *used = self.drawings;
             if let Some(printed) = printed
                 && visible
             {
@@ -280,7 +287,7 @@ impl TextRenderer {
                 keys.push((key, start..instances.len() as u32));
             }
         }
-        let oldest = self.frame.saturating_sub(FORGET_AFTER);
+        let oldest = self.drawings.saturating_sub(FORGET_AFTER);
         self.printed.retain(|_, (used, _)| *used >= oldest);
         if instances.is_empty() {
             return;
@@ -394,10 +401,9 @@ fn place(sprite: &Sprite, printed: &Printed) -> Instance {
             sprite.dissolve.clamp(0.0, 1.0),
             sprite.size,
         ],
-        span: if sprite.right_to_left {
-            [end, start]
-        } else {
-            [start, end]
+        span: match sprite.right_to_left {
+            true => [end, start, sprite.blur.clamp(0.0, 1.0)],
+            false => [start, end, sprite.blur.clamp(0.0, 1.0)],
         },
         state: [sprite.bleed.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
         piece: [0.0; 4],
