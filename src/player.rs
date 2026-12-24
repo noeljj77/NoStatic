@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::lyrics::finder::{Finder, Places, Status};
-use crate::lyrics::matching::{Song, same_length};
+use crate::lyrics::matching::{Song, cut_short, same_length};
 use crate::lyrics::store::song_id;
 use crate::lyrics::timing::{self, Cue, Script};
 use crate::session::media::Media;
@@ -71,13 +71,8 @@ impl Player {
                 |song: &Song, new: &Song| song.title == new.title && song.artist == new.artist;
             match (&self.song, change.song) {
                 (Some(old), Some(new)) if same(old, &new) => {
-                    // The right length can arrive a moment after the title.
-                    let length = |a: Option<f64>, b: Option<f64>| match (a, b) {
-                        (Some(a), Some(b)) => same_length(a, b),
-                        (a, b) => a == b,
-                    };
-                    if !length(old.duration, new.duration) {
-                        self.look_for(new);
+                    if better_length(old.duration, new.duration) {
+                        self.look_again(new);
                     }
                 }
                 (_, Some(new)) => {
@@ -95,10 +90,12 @@ impl Player {
         while let Some((song, status)) = self.finder.next() {
             if self.song.as_ref() == Some(&song) && self.status.as_ref() != Some(&status) {
                 events.push(Event::Lyrics(status.clone()));
-                self.script = match &status {
-                    Status::Found(lyrics) => timing::script(lyrics),
-                    _ => Script::new(),
-                };
+                match &status {
+                    Status::Found(lyrics) => self.script = timing::script(lyrics),
+                    // Lyrics that are there stay until there is a better answer.
+                    Status::Looking => {}
+                    _ => self.script.clear(),
+                }
                 self.status = Some(status);
             }
         }
@@ -106,10 +103,15 @@ impl Player {
     }
 
     fn look_for(&mut self, song: Song) {
+        self.script.clear();
+        self.look_again(song);
+    }
+
+    /// Looks for the same song again, now that more is known about it.
+    fn look_again(&mut self, song: Song) {
         self.finder.look_for(song.clone());
         self.song = Some(song);
         self.status = None;
-        self.script.clear();
     }
 
     pub fn song(&self) -> Option<&Song> {
@@ -169,6 +171,16 @@ impl Player {
     }
 }
 
+/// Whether a new length for the same song says more than the old one. The right
+/// one can arrive a moment after the title, and players that blend songs together
+/// may later leave the end out.
+fn better_length(old: Option<f64>, new: Option<f64>) -> bool {
+    match (old, new) {
+        (Some(old), Some(new)) => !same_length(old, new) && !cut_short(new, old),
+        (old, new) => old.is_none() && new.is_some(),
+    }
+}
+
 /// How much sooner each song's lyrics should be, in milliseconds.
 struct Nudges {
     path: Option<PathBuf>,
@@ -211,6 +223,16 @@ impl Nudges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_whole_length_of_a_song() {
+        assert!(better_length(None, Some(210.0)));
+        assert!(better_length(Some(204.0), Some(210.0)));
+        assert!(better_length(Some(180.0), Some(150.0)));
+        assert!(!better_length(Some(210.0), Some(204.0)));
+        assert!(!better_length(Some(210.0), Some(211.0)));
+        assert!(!better_length(Some(210.0), None));
+    }
 
     #[test]
     fn remembers_nudges_between_runs() {

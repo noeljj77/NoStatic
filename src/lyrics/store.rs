@@ -12,6 +12,9 @@ use super::{Lyrics, lrc};
 
 /// Anything but timed lyrics is asked for again after this long.
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// Goes up when finding lyrics gets better, so that songs without any are asked
+/// for again.
+const RULES: u32 = 1;
 const LARGEST_FILE: u64 = 1_000_000;
 
 /// Looks for a song in a folder of `.lrc` files. The artist and title can be in
@@ -62,6 +65,8 @@ pub struct Cache {
 struct Entry {
     /// Unix seconds.
     asked_at: u64,
+    #[serde(default)]
+    rules: u32,
     title: String,
     artist: String,
     answer: Answer,
@@ -80,13 +85,15 @@ impl Cache {
         let entry: Entry = serde_json::from_slice(&fs::read(self.path(song)).ok()?).ok()?;
         let same = entry.title == song.title && entry.artist == song.artist;
         let fresh = matches!(entry.answer, Answer::Synced(_))
-            || now.saturating_sub(entry.asked_at) < ASK_AGAIN_AFTER.as_secs();
+            || (entry.rules == RULES
+                && now.saturating_sub(entry.asked_at) < ASK_AGAIN_AFTER.as_secs());
         (same && fresh).then_some(entry.answer)
     }
 
     pub fn put(&self, song: &Song, answer: &Answer) -> std::io::Result<()> {
         let entry = Entry {
             asked_at: unix_now(),
+            rules: RULES,
             title: song.title.clone(),
             artist: song.artist.clone(),
             answer: answer.clone(),
@@ -184,6 +191,12 @@ mod tests {
         cache.put(&song(), &Answer::NotFound).unwrap();
         assert_eq!(cache.get(&song()), Some(Answer::NotFound));
         assert_eq!(cache.get_at(&song(), later), None);
+        // An answer from before the rules had a number.
+        let saved = fs::read_to_string(cache.path(&song())).unwrap();
+        let old = saved.replace("\"rules\":1,", "");
+        assert_ne!(saved, old);
+        fs::write(cache.path(&song()), old).unwrap();
+        assert_eq!(cache.get(&song()), None);
 
         let synced = Answer::Synced(Box::default());
         cache.put(&song(), &synced).unwrap();

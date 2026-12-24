@@ -6,6 +6,9 @@ use unicode_normalization::UnicodeNormalization;
 
 /// How far apart two lengths can be and still be the same recording.
 pub const SECONDS_APART: f64 = 2.0;
+/// Players that blend songs together can say that a song ends where the blend
+/// starts. This is the longest blend, in seconds.
+const LONGEST_BLEND: f64 = 12.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song {
@@ -173,6 +176,13 @@ pub fn same_artist(a: &str, b: &str) -> bool {
 
 pub fn same_length(a: f64, b: f64) -> bool {
     (a - b).abs() <= SECONDS_APART
+}
+
+/// True when `said` could be `whole` without the part that is blended into the
+/// next song.
+pub fn cut_short(said: f64, whole: f64) -> bool {
+    let missing = whole - said;
+    missing > SECONDS_APART && missing <= LONGEST_BLEND + SECONDS_APART
 }
 
 /// Other ways to read a song, for players that put "Artist - Title" in the title.
