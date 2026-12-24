@@ -79,7 +79,7 @@ impl RainScene {
             song: None,
             moved: f32::NEG_INFINITY,
             last: 0.0,
-            presence: 0.0,
+            presence: 1.0,
             swell: 0.0,
             turned: 0.0,
             sung: 0,

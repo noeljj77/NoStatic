@@ -5,13 +5,25 @@ A full-screen music visualiser for Windows, where the lyrics are the show.
 Play music in any app and open NoStatic. It sees which song is playing, finds
 timed lyrics for it, and performs each line as it is sung.
 
-**Status:** early development. The first scene is **Paper**: big type on a sheet
-of paper that ripples with the beat. More scenes come next.
+**Status:** early development.
 
-There are two lyric styles so far:
+There are four scenes:
 
-- **Glow:** words burn into the page as they are sung, then cool like embers.
+- **Midnight:** near-black and off-white, with nothing else on screen. Two thin
+  lines carry the beat while nobody sings.
+- **Rainy Window:** a city at night behind fogged glass. The words are wiped into
+  the fog, and beats send drops running down.
+- **Deep Field:** drifting through dust and stars that have real depth.
+- **Paper:** big type on a sheet of paper that ripples with the beat.
+
+And six lyric styles, which work in every scene:
+
+- **Angles:** heavy words packed into a block, some flat and some on their side.
+- **Glow:** words light up as they are sung, then cool like embers.
 - **Kinetic:** huge type, one phrase at a time, that follows the song's energy.
+- **Drift:** light words that float in from far away and pass by.
+- **Ink:** handwriting that soaks in and dries out.
+- **Shatter:** a line breaks into pieces once it has been sung.
 
 Most lyrics only have a time for each line, so the timing of single words is
 usually an estimate. Real word times are used when a file has them.
@@ -29,7 +41,8 @@ cargo run --release
 |---|---|
 | F | Full screen on or off |
 | Esc | Leave full screen, then quit |
-| L | Next lyric style |
+| Left / Right | Previous or next scene |
+| L | Next lyric style, remembered for each scene |
 | H | Hide or show lyrics |
 | `[` / `]` | Lyrics earlier or later, remembered for each song |
 | Space | Start the lyrics, for players that don't report a position |

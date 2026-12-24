@@ -64,7 +64,9 @@ impl Style {
     /// How long a line takes to leave, in seconds. A quiet one takes longer.
     fn leave_seconds(self, energy: f32) -> f32 {
         let (quiet, loud) = match self {
-            Self::Angles | Self::Glow | Self::Kinetic => (0.45, 0.26),
+            // The next words often go in the same place, so make room quickly.
+            Self::Angles => (0.28, 0.16),
+            Self::Glow | Self::Kinetic => (0.45, 0.26),
             Self::Drift => (0.75, 0.45),
             Self::Ink => (0.8, 0.45),
             Self::Shatter => (0.75, 0.55),
