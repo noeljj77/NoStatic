@@ -327,7 +327,9 @@ fn sung(cue: &Cue) -> f64 {
 /// The song position where a line starts to leave. It makes room for the next
 /// one, but never before it has been sung.
 fn leaves(cue: &Cue, style: Style, energy: f32) -> f64 {
-    let early = cue.leaves() - 0.6 * style.leave_seconds(energy) as f64;
+    // Big blocks would cover each other. Smaller words can cross over a little.
+    let share = if style == Style::Angles { 1.0 } else { 0.6 };
+    let early = cue.leaves() - share * style.leave_seconds(energy) as f64;
     // A guess isn't worth crowding the next line for.
     let sung = match (style, cue.exact) {
         // Nothing breaks until it has been sung.

@@ -14,8 +14,9 @@ use crate::render::text::Sprite;
 const SPACE: [f32; 2] = [0.88, 0.72];
 /// The middle of it, from the top.
 const MIDDLE: f32 = 0.46;
-/// A phrase shorter than this is too quick to read, in seconds.
-const QUICKEST: f64 = 0.7;
+/// A phrase shorter than this is too quick to read, in seconds. Several huge
+/// ones in the same second would also be held back as flashing.
+const QUICKEST: f64 = 1.1;
 /// How far the block grows while it is up.
 const PUSH: f32 = 0.03;
 const BEAT_KICK: f32 = 0.018;
