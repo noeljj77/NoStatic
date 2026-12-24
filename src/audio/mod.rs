@@ -6,6 +6,7 @@ pub mod analysis;
 pub mod beat;
 #[cfg(windows)]
 pub mod capture;
+pub mod feel;
 pub mod synth;
 
 /// What the sound is doing at one moment. Every level is between 0 and 1.

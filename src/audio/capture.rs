@@ -3,12 +3,13 @@
 //! Capture and analysis run on their own thread. Samples are analysed in memory
 //! and dropped; only the resulting levels leave this module.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
     IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -18,7 +19,7 @@ use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
@@ -47,6 +48,7 @@ pub struct Capture {
     frames: Receiver<TimedFrame>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    device: Arc<Mutex<String>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -55,7 +57,9 @@ impl Capture {
         let (sender, frames) = sync_channel(QUEUE);
         let active = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
+        let device = Arc::new(Mutex::new(String::new()));
         let control = Control {
+            device: device.clone(),
             active: active.clone(),
             stop: stop.clone(),
         };
@@ -66,6 +70,7 @@ impl Capture {
             frames,
             active,
             stop,
+            device,
             thread: Some(thread),
         })
     }
@@ -73,6 +78,12 @@ impl Capture {
     /// The next waiting update, if there is one. Never blocks.
     pub fn next(&self) -> Option<TimedFrame> {
         self.frames.try_recv().ok()
+    }
+
+    /// The name of the speakers or headphones that are playing.
+    pub fn device(&self) -> String {
+        let device = self.device.lock();
+        device.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Stops or restarts listening, for when the window is minimised.
@@ -97,6 +108,7 @@ impl Drop for Capture {
 struct Control {
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    device: Arc<Mutex<String>>,
 }
 
 impl Control {
@@ -139,6 +151,11 @@ fn listen(control: &Control, sender: &SyncSender<TimedFrame>) -> Result<(), Erro
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     let device = default_device(&enumerator)?;
     let id = device_id(&device)?;
+    let name = device_name(&device).unwrap_or_default();
+    *control
+        .device
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = name;
     let stream = Stream::open(&device)?;
     let clock = Clock::new()?;
     let mut analyser = Analyser::new(stream.rate);
@@ -186,6 +203,14 @@ fn device_id(device: &IMMDevice) -> Result<String, Error> {
         let text = id.to_string();
         CoTaskMemFree(Some(id.0 as *const _));
         Ok(text?)
+    }
+}
+
+/// The name Windows shows for it.
+fn device_name(device: &IMMDevice) -> Result<String, Error> {
+    unsafe {
+        let store = device.OpenPropertyStore(STGM_READ)?;
+        Ok(store.GetValue(&PKEY_Device_FriendlyName)?.to_string())
     }
 }
 

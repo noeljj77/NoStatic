@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::layout::{row, stack};
-use super::{Moment, ease_out, mix, strength, with};
+use super::{Moment, Room, ease_out, mix, strength, with};
 use crate::lyrics::timing::{Cue, LEAD};
 use crate::lyrics::words::{clusters, phrases, right_to_left};
 use crate::render::fonts::{Face, Fonts, Shape};
@@ -61,7 +61,7 @@ pub fn cut(cue: &Cue, words: &[&str], least: usize) -> Vec<Range<usize>> {
         .unwrap_or_default()
 }
 
-pub fn lay_out(cue: &Cue, energy: f32, screen: [f32; 2], fonts: &mut Fonts) -> Layout {
+pub fn lay_out(cue: &Cue, energy: f32, room: Room, fonts: &mut Fonts) -> Layout {
     let typed: Vec<&str> = cue.words.iter().map(|word| cue.word(word)).collect();
     let words: Vec<String> = typed.iter().map(|word| word.to_uppercase()).collect();
     let words: Vec<&str> = words.iter().map(|word| &**word).collect();
@@ -89,7 +89,7 @@ pub fn lay_out(cue: &Cue, energy: f32, screen: [f32; 2], fonts: &mut Fonts) -> L
             leaves: after.map_or(f64::INFINITY, |after| {
                 after - LEAD - 0.8 * leave_seconds(energy) as f64
             }),
-            words: arrange(&words[range.clone()], seed, cue, energy, screen, fonts, rtl),
+            words: arrange(&words[range.clone()], seed, cue, energy, room, fonts, rtl),
             // Loud lines lean a little, always the same way for the same words.
             tilt: match seed % 4 {
                 0 if energy > 0.5 => -0.035,
@@ -115,7 +115,7 @@ fn arrange(
     seed: u64,
     cue: &Cue,
     energy: f32,
-    screen: [f32; 2],
+    room: Room,
     fonts: &mut Fonts,
     rtl: bool,
 ) -> Vec<Placed> {
@@ -124,7 +124,8 @@ fn arrange(
         .map(|word| fonts.measure(word, Face::Poster))
         .collect();
     // Quiet phrases leave the page mostly empty.
-    let fill = mix(0.6, 0.94, energy * 1.4) + 0.06 * strength(cue);
+    let fill = (mix(0.6, 0.94, energy * 1.4) + 0.06 * strength(cue)) * room.fill();
+    let screen = room.size;
     let space = [screen[0] * SPACE[0] * fill, screen[1] * SPACE[1] * fill];
     let stack = stack(words, &shapes, space);
     let left = (screen[0] - stack.width) / 2.0;

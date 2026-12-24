@@ -64,6 +64,15 @@ impl Style {
         Self::ALL[(place.unwrap_or(0) + 1) % Self::ALL.len()]
     }
 
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.name() == name)
+    }
+
+    pub fn previous(self) -> Self {
+        let place = Self::ALL.iter().position(|style| *style == self);
+        Self::ALL[(place.unwrap_or(0) + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Angles => "Angles",
@@ -108,13 +117,30 @@ pub struct Look {
     pub gravity: f32,
 }
 
+/// The room words have.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// The screen, in pixels.
+    pub size: [f32; 2],
+    /// How big words are, compared with normal.
+    pub text: f32,
+}
+
+impl Room {
+    /// How much more of the screen a block that fills it can have. There isn't
+    /// much left to give.
+    fn fill(&self) -> f32 {
+        self.text.min(1.06)
+    }
+}
+
 /// A line on its way through the scene.
 struct Performance {
     cue: Arc<Cue>,
     style: Style,
     layout: Layout,
-    /// The size of screen it was laid out for.
-    size: [f32; 2],
+    /// What it was laid out for.
+    room: Room,
     /// How energetic the song was when it came in, from 0 to 1.
     energy: f32,
     came: f32,
@@ -150,6 +176,8 @@ pub struct Moment<'a> {
     pub age: f32,
     /// 0 while the line is here, up to 1 when it is gone.
     pub leaving: f32,
+    /// Words only fade, without growing or turning.
+    pub calm: bool,
 }
 
 impl Moment<'_> {
@@ -183,19 +211,19 @@ impl Layout {
         style: Style,
         look: &Look,
         energy: f32,
-        size: [f32; 2],
+        room: Room,
         fonts: &mut Fonts,
     ) -> Self {
         let plan = match style {
-            Style::Kinetic => return Self::Kinetic(kinetic::lay_out(cue, energy, size, fonts)),
-            Style::Angles => return Self::Angles(angles::lay_out(cue, energy, size, fonts)),
+            Style::Kinetic => return Self::Kinetic(kinetic::lay_out(cue, energy, room, fonts)),
+            Style::Angles => return Self::Angles(angles::lay_out(cue, energy, room, fonts)),
             Style::Glow => glow::plan(look),
             Style::Drift => drift::plan(look),
             Style::Ink => ink::plan(look),
             Style::Shatter => shatter::plan(look),
             Style::Trace => trace::plan(look),
         };
-        let mut block = Block::new(&plan, cue, energy, size, fonts);
+        let mut block = Block::new(&plan, cue, energy, room, fonts);
         block.traced = style == Style::Trace;
         Self::Block(block)
     }
@@ -228,7 +256,7 @@ struct Ready {
     cue: Arc<Cue>,
     style: Style,
     energy: f32,
-    size: [f32; 2],
+    room: Room,
     sprites: Vec<Sprite>,
 }
 
@@ -254,6 +282,12 @@ impl Performer {
     ) -> &[Sprite] {
         // In a few steps, so that a line made ready is usually still right.
         let energy = (input.audio.energy * 4.0).round() / 4.0;
+        // Calm mode keeps to the slow entrances of quiet songs.
+        let energy = if input.calm { energy.min(0.25) } else { energy };
+        let room = Room {
+            size,
+            text: 1.0 + input.bigger,
+        };
         let style = input.style;
         let step = input.time - self.last;
         self.last = input.time;
@@ -274,16 +308,16 @@ impl Performer {
         self.lines.retain(|line| leaving(line, input.time) < 1.0);
 
         match self.lines.iter_mut().find(|line| line.left.is_none()) {
-            Some(line) if line.size != size => {
-                line.layout = Layout::new(&line.cue, line.style, look, line.energy, size, fonts);
-                line.size = size;
+            Some(line) if line.room != room => {
+                line.layout = Layout::new(&line.cue, line.style, look, line.energy, room, fonts);
+                line.room = room;
             }
             Some(_) => {}
             None => self.lines.extend(wanted.map(|cue| Performance {
-                layout: Layout::new(&cue, style, look, energy, size, fonts),
+                layout: Layout::new(&cue, style, look, energy, room, fonts),
                 cue,
                 style,
-                size,
+                room,
                 energy,
                 came: input.time,
                 left: None,
@@ -302,12 +336,13 @@ impl Performer {
                 beat: input.audio.beat,
                 age: input.time - line.came,
                 leaving: leaving(line, input.time),
+                calm: input.calm,
             };
             line.layout.draw(line.style, &moment, &mut self.sprites);
             translation(&moment, &mut self.sprites);
         }
         if let Some(cue) = input.next.filter(|_| !input.lyrics_hidden) {
-            self.get_ready(cue, style, look, energy, size, fonts);
+            self.get_ready(cue, style, look, energy, room, fonts);
         }
         &self.sprites
     }
@@ -361,16 +396,16 @@ impl Performer {
         style: Style,
         look: &Look,
         energy: f32,
-        size: [f32; 2],
+        room: Room,
         fonts: &mut Fonts,
     ) {
         let still_right = |ready: &&Ready| {
             Arc::ptr_eq(&ready.cue, cue)
-                && (ready.style, ready.energy, ready.size) == (style, energy, size)
+                && (ready.style, ready.energy, ready.room) == (style, energy, room)
         };
         if self.ready.as_ref().filter(still_right).is_none() {
             let mut sprites = Vec::new();
-            Layout::new(cue, style, look, energy, size, fonts).prepare(&mut sprites);
+            Layout::new(cue, style, look, energy, room, fonts).prepare(&mut sprites);
             for sprite in &mut sprites {
                 sprite.dissolve = 1.0;
             }
@@ -378,7 +413,7 @@ impl Performer {
                 cue: cue.clone(),
                 style,
                 energy,
-                size,
+                room,
                 sprites,
             });
         }
@@ -478,12 +513,14 @@ mod tests {
         size: [f32; 2],
         audio: AudioFrame,
         time: f32,
+        bigger: f32,
     }
 
     impl Show {
         fn new(style: Style, lyrics: &str) -> Self {
             Self {
                 script: timing::script(&lrc::parse(lyrics).unwrap()),
+                bigger: 0.0,
                 performer: Performer::default(),
                 fonts: Fonts::default(),
                 style,
@@ -505,6 +542,7 @@ mod tests {
                 time: self.time,
                 audio: self.audio,
                 style: self.style,
+                bigger: self.bigger,
                 position,
                 line,
                 next,
@@ -545,8 +583,9 @@ mod tests {
         // Words that were sung a moment ago are a little fainter in Angles.
         let shown = if style == Style::Angles { 0.7 } else { 1.0 };
         for size in [SCREEN, [1000.0, 1400.0], [640.0, 200.0]] {
-            for energy in [0.0, 1.0] {
+            for (energy, bigger) in [(0.0, 0.25), (1.0, 0.0), (1.0, 0.25)] {
                 show.performer = Performer::default();
+                show.bigger = bigger;
                 (show.size, show.audio.energy) = (size, energy);
                 let mut seen = 0;
                 show.play(0.0, 45.0, |show, position| {
@@ -835,7 +874,17 @@ mod tests {
         for style in [Style::Glow, Style::Drift, Style::Ink, Style::Shatter] {
             let mut last: Option<Block> = None;
             for cue in &chorus {
-                let layout = Layout::new(cue, style, &LOOK, 0.0, SCREEN, &mut fonts);
+                let layout = Layout::new(
+                    cue,
+                    style,
+                    &LOOK,
+                    0.0,
+                    Room {
+                        size: SCREEN,
+                        text: 1.0,
+                    },
+                    &mut fonts,
+                );
                 let Layout::Block(block) = layout else {
                     panic!("{style:?} has blocks");
                 };

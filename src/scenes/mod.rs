@@ -10,6 +10,7 @@ pub mod space;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::audio::AudioFrame;
@@ -27,6 +28,10 @@ pub struct SceneInput<'a> {
     pub song: u64,
     pub style: Style,
     pub lyrics_hidden: bool,
+    /// How much bigger words are than normal, as a share.
+    pub bigger: f32,
+    /// No flashes, shaking or fast zooms.
+    pub calm: bool,
     /// Seconds into the song.
     pub position: f64,
     /// The line being sung.
@@ -91,6 +96,40 @@ impl Stage {
 
     pub fn style(&self) -> Style {
         self.scenes[self.showing].1
+    }
+
+    /// Goes back to the scene and styles that were used last time.
+    pub fn restore(&mut self, showing: Option<&str>, styles: &BTreeMap<String, String>) {
+        for (index, (scene, style)) in self.scenes.iter_mut().enumerate() {
+            if showing == Some(scene.name()) {
+                self.showing = index;
+            }
+            if let Some(last) = styles.get(scene.name()).and_then(|name| Style::named(name)) {
+                *style = last;
+            }
+        }
+    }
+
+    /// The names of the scenes, with the names of their styles.
+    pub fn styles(&self) -> BTreeMap<String, String> {
+        let names = |(scene, style): &(Box<dyn Scene>, Style)| {
+            (scene.name().to_string(), style.name().to_string())
+        };
+        self.scenes.iter().map(names).collect()
+    }
+
+    /// Whether the first or the last scene is showing.
+    pub fn at_end(&self, last: bool) -> bool {
+        self.showing == if last { self.scenes.len() - 1 } else { 0 }
+    }
+
+    pub fn go_to_end(&mut self, last: bool) {
+        self.showing = if last { self.scenes.len() - 1 } else { 0 };
+    }
+
+    pub fn previous_style(&mut self) {
+        let style = &mut self.scenes[self.showing].1;
+        *style = style.previous();
     }
 
     pub fn next_style(&mut self) {

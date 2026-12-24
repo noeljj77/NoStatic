@@ -1,6 +1,8 @@
 //! Finds lyrics in the background, so drawing never waits for the internet.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,6 +36,8 @@ pub struct Places {
     pub cache: Option<PathBuf>,
     /// `None` never goes online.
     pub online: Option<Box<dyn Source>>,
+    /// While this is true, nothing is looked for online.
+    pub offline: Arc<AtomicBool>,
 }
 
 pub struct Finder {
@@ -99,7 +103,7 @@ impl Worker {
         if let Some(answer) = cache.as_ref().and_then(|cache| cache.get(song)) {
             return self.send(song, status(&answer)).map(|()| None);
         }
-        if self.places.online.is_none() {
+        if self.places.online.is_none() || self.offline() {
             return self.send(song, Status::OfflineOnly).map(|()| None);
         }
 
@@ -113,6 +117,9 @@ impl Worker {
                 Ok(newer) => return Ok(Some(newer)),
                 Err(RecvTimeoutError::Disconnected) => return Err(Closed),
                 Err(RecvTimeoutError::Timeout) => {}
+            }
+            if self.offline() {
+                return self.send(song, Status::OfflineOnly).map(|()| None);
             }
             let online = self.places.online.as_mut().ok_or(Closed)?;
             match choose::find(online.as_mut(), song) {
@@ -133,6 +140,10 @@ impl Worker {
                 }
             }
         }
+    }
+
+    fn offline(&self) -> bool {
+        self.places.offline.load(Ordering::Relaxed)
     }
 
     fn send(&self, song: &Song, status: Status) -> Result<(), Closed> {
@@ -210,6 +221,7 @@ mod tests {
             folder: None,
             cache: None,
             online: Some(Box::new(online)),
+            offline: Arc::default(),
         });
         (finder.unwrap(), asked)
     }
@@ -244,6 +256,7 @@ mod tests {
             folder: None,
             cache: None,
             online: None,
+            offline: Arc::default(),
         };
         let finder = Finder::start(places).unwrap();
         finder.look_for(song("one"));

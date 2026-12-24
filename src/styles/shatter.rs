@@ -49,7 +49,10 @@ pub fn draw(block: &Block, moment: &Moment, sprites: &mut Vec<Sprite>) {
             sprite.broken = Some(Break {
                 gone: moment.leaving,
                 from: hit,
-                force: mix(0.65, 1.4, moment.energy.max(moment.strength())),
+                force: match moment.calm {
+                    true => 0.25,
+                    false => mix(0.65, 1.4, moment.energy.max(moment.strength())),
+                },
                 gravity: look.gravity,
             });
         }

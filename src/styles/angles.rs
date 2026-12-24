@@ -7,7 +7,7 @@ use std::ops::Range;
 use super::keyword::{self, Act, Move};
 use super::kinetic::cut;
 use super::layout::{row, width};
-use super::{Moment, ease_out, mix, strength, with};
+use super::{Moment, Room, ease_out, mix, strength, with};
 use crate::lyrics::timing::{Cue, LEAD};
 use crate::lyrics::words::{clusters, cut_cost, right_to_left};
 use crate::render::fonts::{Face, Fonts, Shape};
@@ -195,7 +195,7 @@ fn judge(words: &[&str], parts: &[Part], whole: [f32; 2], space: [f32; 2]) -> f3
     0.8 * filled + 3.0 * typical - tiny - contrast - turned - 0.05 * cuts
 }
 
-pub fn lay_out(cue: &Cue, energy: f32, screen: [f32; 2], fonts: &mut Fonts) -> Layout {
+pub fn lay_out(cue: &Cue, energy: f32, room: Room, fonts: &mut Fonts) -> Layout {
     let typed: Vec<&str> = cue.words.iter().map(|word| cue.word(word)).collect();
     let words: Vec<String> = typed.iter().map(|word| word.to_lowercase()).collect();
     let words: Vec<&str> = words.iter().map(|word| &**word).collect();
@@ -212,7 +212,7 @@ pub fn lay_out(cue: &Cue, energy: f32, screen: [f32; 2], fonts: &mut Fonts) -> L
             after - LEAD - 0.8 * leave_seconds(energy) as f64
         });
         let seed = cue.look.rotate_left(7 * index as u32);
-        let mut placed = arrange(&words[range.clone()], seed, cue, energy, screen, fonts, rtl);
+        let mut placed = arrange(&words[range.clone()], seed, cue, energy, room, fonts, rtl);
         for (placed, word) in placed.iter_mut().zip(&cue.words[range]) {
             // Guessed times are gathered towards the start of the phrase, so
             // that a word is early rather than late.
@@ -240,7 +240,7 @@ fn arrange(
     seed: u64,
     cue: &Cue,
     energy: f32,
-    screen: [f32; 2],
+    room: Room,
     fonts: &mut Fonts,
     rtl: bool,
 ) -> Vec<Placed> {
@@ -249,7 +249,8 @@ fn arrange(
         .map(|word| fonts.measure(word, Face::Poster))
         .collect();
     // Quiet phrases leave the screen mostly empty.
-    let fill = mix(0.62, 0.94, energy * 1.3) + 0.06 * strength(cue);
+    let fill = (mix(0.62, 0.94, energy * 1.3) + 0.06 * strength(cue)) * room.fill();
+    let screen = room.size;
     let space = [screen[0] * SPACE[0] * fill, screen[1] * SPACE[1] * fill];
     let (parts, whole) = pack(words, &shapes, space);
     let fit = (space[0] / whole[0]).min(space[1] / whole[1]);
@@ -323,6 +324,7 @@ pub fn draw(layout: &Layout, moment: &Moment, sprites: &mut Vec<Sprite>) {
     let Moment { look, energy, .. } = *moment;
     let arrive = mix(0.42, 0.22, energy);
     let leave = leave_seconds(energy);
+    let twist = if moment.calm { 0.0 } else { TWIST };
     let centre = [moment.size[0] / 2.0, moment.size[1] * MIDDLE];
     let mut behind = Vec::new();
     let first = sprites.len();
@@ -355,14 +357,14 @@ pub fn draw(layout: &Layout, moment: &Moment, sprites: &mut Vec<Sprite>) {
             };
             let shown = here * here * bright * (1.0 - going) * (1.0 - going);
             sprite.fade(shown);
-            sprite.scale = block * (0.7 + 0.3 * here);
+            sprite.scale = block * if moment.calm { 1.0 } else { 0.7 + 0.3 * here };
             let way = if index % 2 == 0 { 1.0 } else { -1.0 };
-            sprite.angle = word.angle + way * TWIST * (1.0 - here);
+            sprite.angle = word.angle + way * twist * (1.0 - here);
             // Grow around the middle of the block, not of each word.
             sprite.at = [0, 1].map(|axis| {
                 centre[axis] + (word.middle[axis] - centre[axis]) * block - word.half[axis]
             });
-            if let Some((act, sung)) = word.act {
+            if let Some((act, sung)) = word.act.filter(|(act, _)| !moment.calm || act.gentle()) {
                 let moved = Move {
                     look,
                     screen: moment.size,

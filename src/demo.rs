@@ -9,12 +9,13 @@ use crate::lyrics::{Lyrics, lrc};
 use crate::render::flash::FlashLimiter;
 use crate::render::gpu::{self, Canvas, Error, Gpu, Preference};
 use crate::render::offscreen::{self, Offscreen};
-use crate::render::quads::QuadRenderer;
-use crate::render::text::TextRenderer;
+use crate::render::quads::{Quad, QuadRenderer};
+use crate::render::text::{Sprite, TextRenderer};
 use crate::scenes::debug::{self, DebugScene};
 use crate::scenes::{SCENES, SceneInput};
 use crate::styles::Style;
 use crate::ui;
+use crate::ui::menu::{self, Menu, Row};
 
 const SIZE: [u32; 2] = [1920, 1080];
 const RATE: u32 = 48_000;
@@ -42,6 +43,14 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
     let runs = [
         ("midnight-angles", 0, 1, Style::Angles, &words, &SAVE_AT[..]),
         ("midnight-trace", 0, 1, Style::Trace, &words, &SAVE_AT[..]),
+        (
+            "midnight-menu",
+            0,
+            1,
+            Style::Angles,
+            &words,
+            &[1.4, 6.0][..],
+        ),
         ("midnight-empty", 0, 2, Style::Angles, &none, &EMPTY[..]),
         ("tape-kinetic", 3, 1, Style::Kinetic, &words, &SAVE_AT[..]),
         ("tape-angles", 3, 2, Style::Angles, &words, &SOME[..]),
@@ -81,6 +90,27 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
     })
 }
 
+/// The settings screen with something in every row.
+fn example_menu(size: [f32; 2]) -> (Vec<Quad>, Vec<Sprite>) {
+    let rows = [
+        ("Scene", "Midnight"),
+        ("Lyric style", "Angles"),
+        ("Movement", "Normal"),
+        ("Text size", "Normal"),
+        ("Lyrics, this song", "50 ms earlier"),
+        ("Sound delay", "120 ms, Headphones (Example)"),
+        ("Monitor", "1 of 2"),
+        ("Calm mode", "Same as Windows, off"),
+        ("Find lyrics", "Online too"),
+    ];
+    let rows = rows.map(|(name, value)| Row {
+        name,
+        value: value.into(),
+    });
+    let menu = Menu { open: true, row: 2 };
+    menu.draw(&rows, ui::menu::NOTES, size)
+}
+
 fn play(
     gpu: &Gpu,
     folder: &Path,
@@ -117,6 +147,8 @@ fn play(
             song,
             style,
             lyrics_hidden: false,
+            bigger: 0.0,
+            calm: false,
             position: time as f64,
             line,
             next,
@@ -126,6 +158,14 @@ fn play(
             let colour = scene.ink(time);
             let title = ui::line("Paper Boats\nNoStatic Demo", 1.0, canvas.size, colour);
             text.draw(&canvas, &[title]);
+        }
+        if name == "midnight-menu" {
+            let (quads, sprites) = match time > 4.0 {
+                true => example_menu(canvas.size),
+                false => menu::warning(canvas.size),
+            };
+            QuadRenderer::new(device, offscreen::FORMAT).draw(&canvas, None, &quads);
+            text.draw(&canvas, &sprites);
         }
         limiter.show(device, queue, 1.0 / FPS as f32, picture.texture());
         let quads = debug_view.draw(&input, canvas.size, &[]);

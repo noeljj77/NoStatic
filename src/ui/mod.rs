@@ -1,9 +1,13 @@
 //! Small messages over the scene.
 
+pub mod menu;
+
 use crate::lyrics::finder::Status;
 use crate::render::fonts::Face;
 use crate::render::text::{Anchor, Sprite};
 
+/// The smallest letters for messages, in pixels.
+const PLAIN_LEAST: f32 = 14.0;
 const SECONDS: f32 = 4.0;
 const FADE_SECONDS: f32 = 0.5;
 const REASON_SECONDS: f32 = 10.0;
@@ -81,7 +85,7 @@ impl Reason {
 
 /// Text in the place notices appear.
 pub fn line(text: &str, alpha: f32, size: [f32; 2], [r, g, b]: [f32; 3]) -> Sprite {
-    let height = (size[1] * 0.026).max(14.0);
+    let height = (size[1] * 0.026).max(PLAIN_LEAST);
     let mut sprite = Sprite::new(text, Face::Plain, height, [r, g, b, 0.8 * alpha]);
     sprite.anchor = Anchor::Centre;
     sprite.wrap = Some(size[0] * 0.8);

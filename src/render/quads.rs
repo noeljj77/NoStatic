@@ -79,7 +79,13 @@ impl QuadRenderer {
     }
 
     /// Clears the canvas to `background`, then draws `quads` in order.
-    pub fn draw(&mut self, canvas: &Canvas, background: [f32; 3], quads: &[Quad]) {
+    /// Over `background`, or over what is there if it is `None`.
+    pub fn draw(
+        &mut self,
+        canvas: &Canvas,
+        background: impl Into<Option<[f32; 3]>>,
+        quads: &[Quad],
+    ) {
         let needed = quads.len() as u64;
         if needed * size_of::<Quad>() as u64 > self.instances.size() {
             self.instances = instance_buffer(canvas.device, needed.next_power_of_two());
@@ -88,7 +94,7 @@ impl QuadRenderer {
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(quads));
         let viewport = [canvas.size[0], canvas.size[1], 0.0, 0.0];
         queue.write_buffer(&self.viewport, 0, bytemuck::cast_slice(&viewport));
-        canvas.pass("quads", Some(background), |pass| {
+        canvas.pass("quads", background.into(), |pass| {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));

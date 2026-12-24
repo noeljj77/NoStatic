@@ -114,6 +114,15 @@ impl Player {
         self.status = None;
     }
 
+    /// Looks for the lyrics again, now that it may look in other places.
+    pub fn try_again(&mut self) {
+        if !matches!(self.status, Some(Status::Found(_)))
+            && let Some(song) = self.song.clone()
+        {
+            self.look_again(song);
+        }
+    }
+
     pub fn song(&self) -> Option<&Song> {
         self.song.as_ref()
     }
@@ -126,11 +135,12 @@ impl Player {
         self.tracker.position(self.now())
     }
 
-    pub fn moment(&self) -> Moment<'_> {
+    /// `late` is how many seconds later the sound is heard than it is played.
+    pub fn moment(&self, late: f64) -> Moment<'_> {
         let Some(position) = self.position() else {
             return Moment::default();
         };
-        let position = position + self.nudge_ms() as f64 / 1000.0;
+        let position = position + self.nudge_ms() as f64 / 1000.0 - late;
         let (line, next) = timing::at(&self.script, position);
         Moment {
             position,
@@ -156,7 +166,7 @@ impl Player {
         }
     }
 
-    fn nudge_ms(&self) -> i32 {
+    pub fn nudge_ms(&self) -> i32 {
         self.song
             .as_ref()
             .and_then(|song| self.nudges.get(song_id(song)))

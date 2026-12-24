@@ -1,18 +1,22 @@
 //! The window and the frame loop.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
+use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio::AudioFrame;
-use crate::audio::capture::Capture;
+use crate::audio::capture::{Capture, TimedFrame};
+use crate::audio::feel::Feel;
 use crate::kept::Kept;
 use crate::lyrics::finder::Places;
 use crate::lyrics::lrclib::Lrclib;
@@ -28,7 +32,10 @@ use crate::render::text::{Sprite, TextRenderer};
 use crate::scenes::auto::Auto;
 use crate::scenes::debug::{self, DebugScene};
 use crate::scenes::{SceneInput, Stage};
+use crate::settings::{Level, Settings};
 use crate::stats::Stats;
+use crate::system::{self, Awake};
+use crate::ui::menu::{self, Menu, Row};
 use crate::ui::{self, Notice, Reason};
 
 const HIDE_POINTER_AFTER: Duration = Duration::from_secs(2);
@@ -37,6 +44,34 @@ const RETRY: Duration = Duration::from_millis(100);
 
 /// Time to notice a song that is already playing, before saying there isn't one.
 const SETTLE_SECONDS: f32 = 1.0;
+/// Said while the pointer moves, for people who are new here.
+const HINT: &str = "S  settings       ← →  scene       L  lyric style       Esc  leave";
+
+/// The lines of the settings screen.
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Scene,
+    Style,
+    Intensity,
+    Text,
+    Timing,
+    Delay,
+    Monitor,
+    Calm,
+    Online,
+}
+
+const ITEMS: [Item; 9] = [
+    Item::Scene,
+    Item::Style,
+    Item::Intensity,
+    Item::Text,
+    Item::Timing,
+    Item::Delay,
+    Item::Monitor,
+    Item::Calm,
+    Item::Online,
+];
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -47,6 +82,7 @@ pub struct Options {
     pub lyrics_folder: Option<PathBuf>,
     /// Never look for lyrics online.
     pub offline: bool,
+    pub windowed: bool,
     /// Draw as fast as possible instead of matching the monitor.
     pub uncapped: bool,
 }
@@ -96,11 +132,17 @@ impl ApplicationHandler for App {
                     KeyEvent {
                         logical_key,
                         state: ElementState::Pressed,
-                        repeat: false,
+                        repeat,
                         ..
                     },
                 ..
-            } => view.key(event_loop, &logical_key),
+            } => view.key(event_loop, &logical_key, repeat),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => view.click(),
+            WindowEvent::Moved(_) => view.moved(),
             WindowEvent::RedrawRequested => {
                 if let Err(error) = view.draw() {
                     self.failure = Some(error);
@@ -137,6 +179,15 @@ enum Pace {
 struct View {
     options: Options,
     window: Arc<Window>,
+    settings: Settings,
+    /// Where they are kept, and what is there.
+    settings_file: Option<PathBuf>,
+    saved: Settings,
+    /// Whether Windows shows its own animations.
+    animations: bool,
+    offline: Arc<AtomicBool>,
+    menu: Menu,
+    awake: Awake,
     screen: Screen,
     quads: QuadRenderer,
     text: TextRenderer,
@@ -152,7 +203,10 @@ struct View {
     reason: Reason,
     player: Player,
     capture: Capture,
+    /// Sound that is still on its way to the listener.
+    coming: VecDeque<TimedFrame>,
     audio: AudioFrame,
+    feel: Feel,
     /// When the newest sound on screen was played.
     heard_at: Option<Instant>,
     pointer: Pointer,
@@ -165,12 +219,19 @@ struct View {
 
 impl View {
     fn open(event_loop: &ActiveEventLoop, options: Options) -> Result<Self, Error> {
+        let data = dirs::data_local_dir().map(|folder| folder.join("NoStatic"));
+        let settings_file = data.as_ref().map(|data| data.join("settings.json"));
+        let settings = settings_file
+            .as_ref()
+            .map_or_else(Settings::default, |path| Settings::load(path));
+        let named = |monitor: &MonitorHandle| monitor.name() == settings.monitor;
+        let monitor = event_loop.available_monitors().find(named);
         // Hidden until the first frame is ready, so it never opens as a white flash.
         let attributes = Window::default_attributes()
             .with_title("NoStatic")
             .with_visible(false)
             .with_inner_size(LogicalSize::new(1280, 720))
-            .with_fullscreen(Some(Fullscreen::Borderless(None)));
+            .with_fullscreen((!options.windowed).then_some(Fullscreen::Borderless(monitor)));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
         let screen = Screen::new(
@@ -181,20 +242,30 @@ impl View {
         )?;
         let quads = QuadRenderer::new(&screen.gpu.device, screen.format());
         let text = TextRenderer::new(&screen.gpu.device, screen.format());
-        let stage = Stage::new(&screen.gpu.device, &screen.gpu.queue, screen.format());
-        let data = dirs::data_local_dir().map(|folder| folder.join("NoStatic"));
+        let mut stage = Stage::new(&screen.gpu.device, &screen.gpu.queue, screen.format());
+        stage.restore(settings.scene.as_deref(), &settings.styles);
+        let offline = Arc::new(AtomicBool::new(settings.offline));
         let online = (!options.offline).then(|| Box::new(Lrclib::default()) as Box<dyn Source>);
         let places = Places {
             folder: options.lyrics_folder.clone(),
             cache: data.as_ref().map(|data| data.join("lyrics")),
             online,
+            offline: offline.clone(),
         };
-        let auto = Auto::new(Kept::load(
+        let mut auto = Auto::new(Kept::load(
             data.as_ref().map(|data| data.join("songs.json")),
         ));
+        auto.switch(settings.auto);
         let player = Player::start(places, data.map(|data| data.join("timing.json")))?;
         let mut view = Self {
             options,
+            saved: settings.clone(),
+            settings,
+            settings_file,
+            animations: system::animations(),
+            offline,
+            menu: Menu::default(),
+            awake: Awake::default(),
             auto,
             fade: Fade::new(&screen.gpu.device, screen.format()),
             shown: stage.showing(),
@@ -206,7 +277,9 @@ impl View {
             reason: Reason::default(),
             player,
             capture: Capture::start()?,
+            coming: VecDeque::new(),
             audio: AudioFrame::default(),
+            feel: Feel::default(),
             heard_at: None,
             pointer: Pointer::new(),
             pace: Pace::Running,
@@ -232,6 +305,7 @@ impl View {
         }
         if minimised != matches!(self.pace, Pace::Minimised) {
             self.capture.set_active(!minimised);
+            self.awake.set(false);
             self.stats.pause();
             self.pace = if minimised {
                 Pace::Minimised
@@ -241,7 +315,197 @@ impl View {
         }
     }
 
-    fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key) {
+    /// Remembers which monitor it is on, for next time.
+    fn moved(&mut self) {
+        if let Some(monitor) = self.window.current_monitor() {
+            self.settings.monitor = monitor.name();
+            self.remember();
+        }
+    }
+
+    /// Saves the settings if they have changed.
+    fn remember(&mut self) {
+        self.settings.auto = self.auto.on;
+        self.settings.styles = self.stage.styles();
+        if !self.auto.on {
+            self.settings.scene = Some(self.stage.scene().name().to_string());
+        }
+        if self.settings != self.saved {
+            self.saved = self.settings.clone();
+            if let Some(Err(error)) = self.settings_file.as_ref().map(|f| self.settings.save(f)) {
+                eprintln!("Can't save the settings: {error}");
+            }
+        }
+    }
+
+    fn calm(&self) -> bool {
+        self.settings.calm(self.animations)
+    }
+
+    fn click(&mut self) {
+        let size = self.screen.size().map(|side| side as f32);
+        if !self.settings.warned {
+            self.settings.warned = true;
+        } else if self.menu.open
+            && let Some(position) = self.pointer.position
+        {
+            match Menu::row_at(position.y as f32, size, ITEMS.len()) {
+                Some(row) => {
+                    self.menu.row = row;
+                    self.change(ITEMS[row], true);
+                }
+                None => self.menu.open = false,
+            }
+        }
+        self.remember();
+    }
+
+    /// What the settings screen says.
+    fn rows(&mut self) -> Vec<Row> {
+        let level = |level, [less, normal, more]: [&str; 3]| match level {
+            Level::Less => less.to_string(),
+            Level::Normal => normal.to_string(),
+            Level::More => more.to_string(),
+        };
+        let device = self.capture.device();
+        ITEMS
+            .map(|item| {
+                let (name, value) = match item {
+                    Item::Scene if self.auto.on => ("Scene", "Auto, picked for each song".into()),
+                    Item::Scene => ("Scene", self.stage.scene().name().into()),
+                    Item::Style => ("Lyric style", self.stage.style().name().into()),
+                    Item::Intensity => (
+                        "Movement",
+                        level(self.settings.intensity, ["Gentle", "Normal", "Strong"]),
+                    ),
+                    Item::Text => (
+                        "Text size",
+                        level(self.settings.text, ["Small", "Normal", "Large"]),
+                    ),
+                    Item::Timing => (
+                        "Lyrics, this song",
+                        match self.player.nudge_ms() {
+                            0 => "Normal timing".into(),
+                            ms if ms > 0 => format!("{ms} ms earlier"),
+                            ms => format!("{} ms later", -ms),
+                        },
+                    ),
+                    Item::Delay => (
+                        "Sound delay",
+                        match self.settings.delay(&device) {
+                            ms if device.is_empty() => format!("{ms} ms"),
+                            ms => format!("{ms} ms, {device}"),
+                        },
+                    ),
+                    Item::Monitor => {
+                        let monitors: Vec<_> = self.window.available_monitors().collect();
+                        let here = self.window.current_monitor();
+                        let number = monitors
+                            .iter()
+                            .position(|monitor| Some(monitor) == here.as_ref());
+                        let number = number.unwrap_or(0) + 1;
+                        ("Monitor", format!("{number} of {}", monitors.len().max(1)))
+                    }
+                    Item::Calm => (
+                        "Calm mode",
+                        match (self.settings.calm, self.calm()) {
+                            (None, true) => "Same as Windows, on".into(),
+                            (None, false) => "Same as Windows, off".into(),
+                            (_, true) => "On".into(),
+                            (_, false) => "Off".into(),
+                        },
+                    ),
+                    Item::Online => (
+                        "Find lyrics",
+                        match self.settings.offline || self.options.offline {
+                            true => "Offline only".into(),
+                            false => "Online too".into(),
+                        },
+                    ),
+                };
+                Row { name, value }
+            })
+            .into()
+    }
+
+    fn change(&mut self, item: Item, forward: bool) {
+        match item {
+            // Auto comes before the first scene.
+            Item::Scene if self.auto.on => {
+                self.auto.switch(false);
+                self.stage.go_to_end(!forward);
+            }
+            Item::Scene if self.stage.at_end(forward) => self.auto.switch(true),
+            Item::Scene if forward => self.stage.next(),
+            Item::Scene => self.stage.previous(),
+            Item::Style if forward => self.stage.next_style(),
+            Item::Style => self.stage.previous_style(),
+            Item::Intensity => self.settings.step_intensity(forward),
+            Item::Text => self.settings.step_text(forward),
+            Item::Timing => {
+                self.player.nudge(forward);
+            }
+            Item::Delay => {
+                let device = self.capture.device();
+                self.settings.step_delay(&device, forward);
+            }
+            Item::Monitor => {
+                let monitors: Vec<_> = self.window.available_monitors().collect();
+                let here = self.window.current_monitor();
+                let number = monitors
+                    .iter()
+                    .position(|monitor| Some(monitor) == here.as_ref());
+                if monitors.len() > 1 {
+                    let step = if forward { 1 } else { monitors.len() - 1 };
+                    let next = &monitors[(number.unwrap_or(0) + step) % monitors.len()];
+                    self.settings.monitor = next.name();
+                    let full = Fullscreen::Borderless(Some(next.clone()));
+                    self.window.set_fullscreen(Some(full));
+                }
+            }
+            Item::Calm => self.settings.step_calm(forward),
+            Item::Online => {
+                self.settings.offline = !self.settings.offline;
+                let offline = self.settings.offline;
+                self.offline.store(offline, Ordering::Relaxed);
+                self.player.try_again();
+            }
+        }
+    }
+
+    /// A key while the settings are open. False if it means something else.
+    fn menu_key(&mut self, key: &Key) -> bool {
+        let item = ITEMS[self.menu.row];
+        match key.as_ref() {
+            Key::Named(NamedKey::ArrowUp) => self.menu.move_by(false, ITEMS.len()),
+            Key::Named(NamedKey::ArrowDown) => self.menu.move_by(true, ITEMS.len()),
+            Key::Named(NamedKey::ArrowLeft) => self.change(item, false),
+            Key::Named(NamedKey::ArrowRight | NamedKey::Enter | NamedKey::Space) => {
+                self.change(item, true);
+            }
+            Key::Named(NamedKey::Escape) | Key::Character("s" | "S") => self.menu.open = false,
+            _ => return false,
+        }
+        true
+    }
+
+    fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key, repeat: bool) {
+        // Holding a key only makes sense in the settings.
+        if repeat && !self.menu.open {
+            return;
+        }
+        if !self.settings.warned {
+            self.settings.warned = true;
+            if matches!(key.as_ref(), Key::Character("c" | "C")) {
+                self.settings.calm = Some(true);
+            }
+        } else if !(self.menu.open && self.menu_key(key)) && !repeat {
+            self.shortcut(event_loop, key);
+        }
+        self.remember();
+    }
+
+    fn shortcut(&mut self, event_loop: &ActiveEventLoop, key: &Key) {
         let full_screen = self.window.fullscreen().is_some();
         match key.as_ref() {
             Key::Named(NamedKey::Escape) if full_screen => self.window.set_fullscreen(None),
@@ -249,6 +513,19 @@ impl View {
             Key::Character("f" | "F") => self
                 .window
                 .set_fullscreen((!full_screen).then_some(Fullscreen::Borderless(None))),
+            Key::Character("s" | "S") => {
+                self.animations = system::animations();
+                self.menu.open = true;
+            }
+            Key::Character("c" | "C") => {
+                self.settings.calm = Some(!self.calm());
+                let text = if self.calm() {
+                    "Calm mode on"
+                } else {
+                    "Calm mode off"
+                };
+                self.notice.show(text, self.time());
+            }
             Key::Character("d" | "D") => self.show_debug = !self.show_debug,
             Key::Character("l" | "L") => {
                 self.stage.next_style();
@@ -342,27 +619,49 @@ impl View {
         self.pointer.update(&self.window);
 
         self.audio.onset = false;
+        let late = self.settings.delay(&self.capture.device());
+        let late = Duration::from_millis(late as u64);
         while let Some(update) = self.capture.next() {
+            self.coming.push_back(update);
+        }
+        let ready = |update: &mut TimedFrame| update.heard_at + late <= working;
+        while let Some(update) = self.coming.pop_front_if(ready) {
             self.audio = self.audio.then(update.frame);
-            self.heard_at = Some(update.heard_at);
+            self.heard_at = Some(update.heard_at + late);
         }
         self.follow_player();
 
         let time = self.time();
         let size = self.screen.size().map(|side| side as f32);
         let song = self.player.song().map_or(0, song_id);
-        if let Some(lively) = self.auto.hear(time - self.last, &self.audio) {
+        let step = time - self.last;
+        if let Some(lively) = self.auto.hear(step, &self.audio) {
             self.stage.suit(lively, song);
         }
         self.last = time;
+        let rows = if self.menu.open {
+            self.rows()
+        } else {
+            Vec::new()
+        };
+        let calm = self.calm();
+        let strength = match self.settings.intensity {
+            Level::Less => 0.55,
+            Level::Normal => 1.0,
+            Level::More => 1.4,
+        };
+        let heard = self.feel.apply(self.audio, step, strength, calm);
+        self.awake.set(!self.audio.silent);
         let message = self.message(time, size);
-        let moment = self.player.moment();
+        let moment = self.player.moment(late.as_secs_f64());
         let input = SceneInput {
             time,
-            audio: self.audio,
+            audio: heard,
             song,
             style: self.stage.style(),
             lyrics_hidden: self.lyrics_hidden,
+            bigger: self.settings.bigger(),
+            calm,
             position: moment.position,
             line: moment.line,
             next: moment.next,
@@ -393,7 +692,20 @@ impl View {
             }
             self.stage.scene().draw(&input, &canvas, &mut self.text);
             self.fade.draw(&canvas, time);
-            self.text.draw(&canvas, message.as_slice());
+            let over = if !self.settings.warned {
+                Some(menu::warning(size))
+            } else {
+                self.menu
+                    .open
+                    .then(|| self.menu.draw(&rows, menu::NOTES, size))
+            };
+            match over {
+                Some((quads, sprites)) => {
+                    self.quads.draw(&canvas, None, &quads);
+                    self.text.draw(&canvas, &sprites);
+                }
+                None => self.text.draw(&canvas, message.as_slice()),
+            }
         }
         self.screen.present(frame);
         self.stats
@@ -406,6 +718,9 @@ impl View {
         let colour = self.stage.scene().ink(time);
         if let Some(notice) = self.notice.draw(time, size, colour) {
             return Some(notice);
+        }
+        if self.pointer.visible {
+            return Some(ui::line(HINT, 0.8, size, colour));
         }
         if self.lyrics_hidden {
             return None;

@@ -24,6 +24,13 @@ pub enum Act {
     Sweep,
 }
 
+impl Act {
+    /// Whether it fits calm mode.
+    pub fn gentle(self) -> bool {
+        self != Self::Swing
+    }
+}
+
 /// The key word of a line and what it does, or `None` if the line has no such
 /// word or stays plain. The same words always do the same. `rooms` is how much
 /// of the screen each word has: the one with the most is the one people see.

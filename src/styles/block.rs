@@ -1,7 +1,7 @@
 //! A whole line at once, in a few balanced rows. Most styles start from this.
 
 use super::layout::{balanced, row, width};
-use super::{mix, strength};
+use super::{Room, mix, strength};
 use crate::lyrics::timing::Cue;
 use crate::lyrics::words::right_to_left;
 use crate::render::fonts::{Face, Fonts, Shape};
@@ -44,13 +44,8 @@ pub struct Placed {
 }
 
 impl Block {
-    pub fn new(
-        plan: &Plan,
-        cue: &Cue,
-        energy: f32,
-        [wide, tall]: [f32; 2],
-        fonts: &mut Fonts,
-    ) -> Self {
+    pub fn new(plan: &Plan, cue: &Cue, energy: f32, room: Room, fonts: &mut Fonts) -> Self {
+        let [wide, tall] = room.size;
         let typed = cue.words.iter().map(|word| cue.word(word));
         let texts: Vec<String> = typed
             .map(|word| match plan.capitals {
@@ -67,7 +62,7 @@ impl Block {
         // Quiet lines are small in a lot of space. Loud ones, and ones that
         // keep coming back, are bigger.
         let [quiet, loud] = plan.largest;
-        let largest = tall * (mix(quiet, loud, energy) + 0.025 * strength(cue));
+        let largest = tall * (mix(quiet, loud, energy) + 0.025 * strength(cue)) * room.text;
 
         let fit = |rows: usize| {
             let breaks = balanced(&words, &shapes, rows);

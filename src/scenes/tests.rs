@@ -150,6 +150,27 @@ fn no_scene_flashes_too_fast_in_any_style() {
     });
 }
 
+/// Calm mode has to be calm by itself, not because the limiter steps in.
+#[test]
+fn calm_mode_hardly_changes_the_picture_in_time_with_the_music() {
+    use crate::audio::feel::Feel;
+    at_once(SCENES, |make| {
+        let mut show = Show::new();
+        let mut scene = show.scene(make);
+        let mut feel = Feel::default();
+        let script = Script::new();
+        let frame = |index| {
+            let mut input = harsh_input(index, &script);
+            input.audio = feel.apply(input.audio, FRAME, 1.0, true);
+            input.calm = true;
+            show.frame(&mut *scene, &input, FRAME)
+        };
+        let frames: Vec<_> = (0..FPS * SECONDS).map(frame).collect();
+        let flashes = most_flashes(&frames, light, 0.05);
+        assert!(flashes <= 1.0, "{}: {flashes} flashes", scene.name());
+    });
+}
+
 #[test]
 fn switching_quickly_does_not_flash() {
     let script = hurried_lyrics();

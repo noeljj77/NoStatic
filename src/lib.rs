@@ -12,6 +12,9 @@ pub mod player;
 pub mod render;
 pub mod scenes;
 pub mod session;
+pub mod settings;
 pub mod stats;
 pub mod styles;
+#[cfg(windows)]
+pub mod system;
 pub mod ui;

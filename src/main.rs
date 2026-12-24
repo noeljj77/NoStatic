@@ -12,6 +12,7 @@ NoStatic, a full-screen music visualiser
   --gpu integrated|dedicated  Which graphics card to use
   --lyrics FOLDER             Where your .lrc files are (normally Music\\NoStatic)
   --offline                   Never look for lyrics online
+  --windowed                  Open in a window instead of full screen
   --demo [FOLDER]             Save frames of a generated track, without a window
   --only NAME                 With --demo, only the runs with this in their name
   --bench                     Measure how long each scene takes, without a window
@@ -26,6 +27,7 @@ fn main() -> Result<(), Error> {
         uncapped: false,
         lyrics_folder: dirs::audio_dir().map(|music| music.join("NoStatic")),
         offline: false,
+        windowed: false,
     };
     let mut demo_folder = None;
     let mut only = None;
@@ -55,6 +57,7 @@ fn main() -> Result<(), Error> {
                 let folder = args.next().ok_or("--lyrics needs a folder")?;
                 options.lyrics_folder = Some(folder.into());
             }
+            "--windowed" => options.windowed = true,
             "--offline" => options.offline = true,
             "--uncapped" => options.uncapped = true,
             "--help" | "-h" => {

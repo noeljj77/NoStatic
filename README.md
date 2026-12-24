@@ -48,12 +48,25 @@ cargo run --release
 | A | Pick a scene for each song by itself, on or off |
 | L | Next lyric style, remembered for each scene |
 | H | Hide or show lyrics |
+| S | Settings |
+| C | Calm mode on or off |
 | `[` / `]` | Lyrics earlier or later, remembered for each song |
 | Space | Start the lyrics, for players that don't report a position |
 | D | Show what the sound analysis hears |
 
 On a PC with two graphics cards it uses the integrated one. Add
 `-- --gpu dedicated` to use the other, or `-- --help` to see every option.
+
+## Settings
+
+Press S for the scene, lyric style, movement, text size, timing, monitor and calm
+mode. NoStatic remembers them.
+
+**Sound delay** is for headphones that play late, as most Bluetooth ones do. It
+holds the visuals back to match, and is remembered for each device.
+
+**Calm mode** removes everything that jumps with the beat, along with fast zooms
+and turns. It switches itself on if Windows has animation effects switched off.
 
 ## Lyrics
 
@@ -80,7 +93,8 @@ Sound is analysed live in memory and thrown away. Nothing is recorded, saved or
 uploaded.
 
 The only thing that leaves your PC is the title, artist, album and length of the
-song, sent to LRCLIB to find its lyrics. Use `--offline` to switch that off.
+song, sent to LRCLIB to find its lyrics. Switch that off in the
+settings with **Offline only**, or with `--offline`.
 
 ## Licence
 
