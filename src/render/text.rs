@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::fonts::{Face, Fonts, Picture};
 use super::gpu::Canvas;
+use super::trail::{Trail, trace};
 
 /// Text not used the last this many times something was drawn is forgotten. That
 /// happens twice a frame: once for the scene, and once for messages over it.
@@ -73,6 +74,9 @@ pub struct Sprite {
     /// 0 is sharp, 1 is far out of focus.
     pub blur: f32,
     pub broken: Option<Break>,
+    /// Only for text that is drawn as an outline. From 0 to 1 the line is drawn,
+    /// and from 1 to 2 it fills in.
+    pub trace: Option<f32>,
     pub right_to_left: bool,
 }
 
@@ -98,6 +102,7 @@ impl Sprite {
             bleed: 0.0,
             blur: 0.0,
             broken: None,
+            trace: None,
             right_to_left: false,
         }
     }
@@ -128,8 +133,8 @@ struct Instance {
     /// Lit, soft, dissolve and size.
     burn: [f32; 4],
     /// Where the word starts and ends across the picture, in reading order, then
-    /// how far out of focus it is.
-    span: [f32; 3],
+    /// how far out of focus it is, then `trace`, or -1.
+    span: [f32; 4],
     /// Bleed, how far it has broken, then the force and gravity.
     state: [f32; 4],
     /// Where it was hit, from the pivot, then which piece this is.
@@ -142,6 +147,7 @@ struct Key {
     face: Face,
     size: u32,
     wrap: u32,
+    traced: bool,
 }
 
 impl Key {
@@ -151,6 +157,7 @@ impl Key {
             face: sprite.face,
             size: (sprite.size.round() as u32).max(1),
             wrap: sprite.wrap.unwrap_or(0.0).round() as u32,
+            traced: sprite.trace.is_some(),
         }
     }
 }
@@ -191,7 +198,7 @@ impl TextRenderer {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-                        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x3,
+                        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
                         8 => Float32x4, 9 => Float32x4,
                     ],
                 })],
@@ -319,6 +326,15 @@ impl TextRenderer {
         let (halo, size) = halo(&picture, key.size as f32);
         let letters = upload(canvas, &picture.ink, [picture.width, picture.height]);
         let halo = upload(canvas, &halo, size);
+        let trail = match key.traced {
+            true => trace(&picture.ink, picture.width, key.size as f32),
+            false => Trail {
+                width: 1,
+                height: 1,
+                pixels: vec![0; 2],
+            },
+        };
+        let trail = upload(canvas, &trail.pixels, [trail.width, trail.height]);
         let texture = canvas.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("printed text"),
             layout: &self.pipeline.get_bind_group_layout(1),
@@ -330,6 +346,10 @@ impl TextRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&halo),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&trail),
                 },
             ],
         });
@@ -401,9 +421,13 @@ fn place(sprite: &Sprite, printed: &Printed) -> Instance {
             sprite.dissolve.clamp(0.0, 1.0),
             sprite.size,
         ],
-        span: match sprite.right_to_left {
-            true => [end, start, sprite.blur.clamp(0.0, 1.0)],
-            false => [start, end, sprite.blur.clamp(0.0, 1.0)],
+        span: {
+            let (from, to) = match sprite.right_to_left {
+                true => (end, start),
+                false => (start, end),
+            };
+            let trace = sprite.trace.map_or(-1.0, |trace| trace.clamp(0.0, 2.0));
+            [from, to, sprite.blur.clamp(0.0, 1.0), trace]
         },
         state: [sprite.bleed.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
         piece: [0.0; 4],
@@ -451,7 +475,9 @@ fn blur(from: &[f32], to: &mut [f32], start: usize, step: usize, count: usize, r
     }
 }
 
+/// One byte for each pixel, or two.
 fn upload(canvas: &Canvas, pixels: &[u8], [width, height]: [usize; 2]) -> wgpu::TextureView {
+    let bytes = pixels.len() / (width * height);
     let extent = wgpu::Extent3d {
         width: width as u32,
         height: height as u32,
@@ -463,7 +489,10 @@ fn upload(canvas: &Canvas, pixels: &[u8], [width, height]: [usize; 2]) -> wgpu::
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: match bytes {
+            1 => wgpu::TextureFormat::R8Unorm,
+            _ => wgpu::TextureFormat::Rg8Unorm,
+        },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
@@ -473,7 +502,7 @@ fn upload(canvas: &Canvas, pixels: &[u8], [width, height]: [usize; 2]) -> wgpu::
         pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(width as u32),
+            bytes_per_row: Some((width * bytes) as u32),
             rows_per_image: None,
         },
         extent,

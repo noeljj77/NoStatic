@@ -9,6 +9,7 @@ pub mod keyword;
 pub mod kinetic;
 pub mod layout;
 pub mod shatter;
+pub mod trace;
 
 use std::sync::Arc;
 
@@ -44,16 +45,18 @@ pub enum Style {
     Drift,
     Ink,
     Shatter,
+    Trace,
 }
 
 impl Style {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Angles,
         Self::Glow,
         Self::Kinetic,
         Self::Drift,
         Self::Ink,
         Self::Shatter,
+        Self::Trace,
     ];
 
     pub fn next(self) -> Self {
@@ -69,6 +72,7 @@ impl Style {
             Self::Drift => "Drift",
             Self::Ink => "Ink",
             Self::Shatter => "Shatter",
+            Self::Trace => "Trace",
         }
     }
 
@@ -81,6 +85,7 @@ impl Style {
             Self::Drift => (0.75, 0.45),
             Self::Ink => (0.8, 0.45),
             Self::Shatter => (0.65, 0.52),
+            Self::Trace => (0.7, 0.45),
         };
         mix(quiet, loud, energy)
     }
@@ -188,8 +193,11 @@ impl Layout {
             Style::Drift => drift::plan(look),
             Style::Ink => ink::plan(look),
             Style::Shatter => shatter::plan(look),
+            Style::Trace => trace::plan(look),
         };
-        Self::Block(Block::new(&plan, cue, energy, size, fonts))
+        let mut block = Block::new(&plan, cue, energy, size, fonts);
+        block.traced = style == Style::Trace;
+        Self::Block(block)
     }
 
     fn prepare(&self, sprites: &mut Vec<Sprite>) {
@@ -208,6 +216,7 @@ impl Layout {
                 Style::Drift => drift::draw(block, moment, sprites),
                 Style::Ink => ink::draw(block, moment, sprites),
                 Style::Shatter => shatter::draw(block, moment, sprites),
+                Style::Trace => trace::draw(block, moment, sprites),
                 Style::Glow | Style::Kinetic | Style::Angles => glow::draw(block, moment, sprites),
             },
         }
@@ -616,6 +625,11 @@ mod tests {
     }
 
     #[test]
+    fn trace_never_runs_off_the_screen() {
+        stays_on_screen(Style::Trace);
+    }
+
+    #[test]
     fn words_leave_completely_in_a_gap() {
         let mut show = Show::new(Style::Glow, LYRICS);
         for style in Style::ALL {
@@ -639,7 +653,14 @@ mod tests {
         let mut show = Show::new(Style::Glow, LYRICS);
         // Kinetic shows a phrase at a time. The others keep every word of the
         // line up from its start to its end.
-        for style in [Style::Glow, Style::Drift, Style::Ink, Style::Shatter] {
+        let whole_lines = [
+            Style::Glow,
+            Style::Drift,
+            Style::Ink,
+            Style::Shatter,
+            Style::Trace,
+        ];
+        for style in whole_lines {
             show.performer = Performer::default();
             show.style = style;
             show.play(0.0, 45.0, |show, position| {
@@ -660,6 +681,7 @@ mod tests {
                             && sprite.blur < 0.01
                             && sprite.ink[3] > 0.99
                             && sprite.broken.is_none()
+                            && sprite.trace.is_none_or(|trace| trace >= 1.0)
                     };
                     let found = show.performer.sprites.iter().any(whole);
                     assert!(found, "{word} at {position:.2} {style:?}");

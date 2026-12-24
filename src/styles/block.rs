@@ -28,6 +28,8 @@ pub struct Block {
     pub face: Face,
     pub size: f32,
     pub words: Vec<Placed>,
+    /// Whether the words are drawn as outlines.
+    pub traced: bool,
     /// The middle of the lines, in pixels.
     pub middle: [f32; 2],
 }
@@ -119,6 +121,7 @@ impl Block {
             face: plan.face,
             size,
             middle: [wide / 2.0, tall * plan.middle],
+            traced: false,
             words: texts
                 .into_iter()
                 .zip(places)
@@ -138,6 +141,7 @@ impl Block {
         let mut sprite = Sprite::new(&word.text, self.face, self.size, [0.0; 4]);
         sprite.at = word.at;
         sprite.right_to_left = word.right_to_left;
+        sprite.trace = self.traced.then_some(0.0);
         sprite
     }
 }

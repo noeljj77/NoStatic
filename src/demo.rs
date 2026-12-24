@@ -41,9 +41,11 @@ pub fn run(folder: &Path, preference: Preference, only: Option<&str>) -> Result<
     // Each song gets its own colours, so use a different one every time.
     let runs = [
         ("midnight-angles", 0, 1, Style::Angles, &words, &SAVE_AT[..]),
+        ("midnight-trace", 0, 1, Style::Trace, &words, &SAVE_AT[..]),
         ("midnight-empty", 0, 2, Style::Angles, &none, &EMPTY[..]),
         ("tape-kinetic", 3, 1, Style::Kinetic, &words, &SAVE_AT[..]),
         ("tape-angles", 3, 2, Style::Angles, &words, &SOME[..]),
+        ("tape-trace", 3, 4, Style::Trace, &words, &SOME[..]),
         ("tape-empty", 3, 3, Style::Glow, &none, &EMPTY[..]),
         ("paper-glow", 4, 1, Style::Glow, &words, &SAVE_AT[..]),
         ("paper-kinetic", 4, 4, Style::Kinetic, &words, &SAVE_AT[..]),

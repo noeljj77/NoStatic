@@ -18,7 +18,7 @@ There are five scenes:
   tape in time with the music.
 - **Paper:** big type on a sheet of paper that ripples with the beat.
 
-And six lyric styles, which work in every scene:
+And seven lyric styles, which work in every scene:
 
 - **Angles:** heavy words packed into a block, some flat and some on their side.
 - **Glow:** words light up as they are sung, then cool like embers.
@@ -26,6 +26,7 @@ And six lyric styles, which work in every scene:
 - **Drift:** light words that float in from far away and pass by.
 - **Ink:** handwriting that soaks in and dries out.
 - **Shatter:** a line breaks into pieces once it has been sung.
+- **Trace:** a point of light draws each word, which fills in as it is sung.
 
 Most lyrics only have a time for each line, so the timing of single words is
 usually an estimate. Real word times are used when a file has them.

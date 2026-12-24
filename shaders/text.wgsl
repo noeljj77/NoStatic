@@ -1,11 +1,13 @@
 // A piece of text drawn once into a coverage texture, then placed and coloured.
-// It can light up in reading order, glow, crumble like ash, bleed like ink and
-// break into pieces.
+// It can light up in reading order, glow, crumble like ash, bleed like ink,
+// break into pieces, and be drawn as an outline first.
 
 /// The size of a piece, in font sizes. The same as in `text.rs`.
 const SHARD = 0.55;
 /// The part of a break where the letters have cracked, but still stand.
 const CRACK = 0.12;
+/// How far the light of an outline reaches, in font sizes. As in `trail.rs`.
+const REACH = 0.06;
 
 struct Word {
     @location(0) place: vec4f, // left, top, width, height around the pivot
@@ -15,7 +17,7 @@ struct Word {
     @location(4) hot: vec4f, // colour, then heat
     @location(5) halo: vec4f,
     @location(6) burn: vec4f, // lit, softness, dissolve, font size
-    @location(7) span: vec3f, // start and end of the word across the texture, blur
+    @location(7) span: vec4f, // start and end of the word across the texture, blur, trace
     @location(8) state: vec4f, // bleed, how far it has broken, force, gravity
     @location(9) piece: vec4f, // where it was hit from the pivot, then the cell
 }
@@ -29,7 +31,7 @@ struct Varyings {
     @location(4) @interpolate(flat) hot: vec4f,
     @location(5) @interpolate(flat) halo: vec4f,
     @location(6) @interpolate(flat) burn: vec4f,
-    @location(7) @interpolate(flat) span: vec3f,
+    @location(7) @interpolate(flat) span: vec4f,
     @location(8) @interpolate(flat) state: vec4f,
     @location(9) @interpolate(flat) piece: vec4f,
     @location(10) @interpolate(flat) across: vec2f, // the picture's size in pixels
@@ -39,6 +41,7 @@ struct Varyings {
 @group(0) @binding(1) var smooth_sampler: sampler;
 @group(1) @binding(0) var letters: texture_2d<f32>;
 @group(1) @binding(1) var soft_letters: texture_2d<f32>;
+@group(1) @binding(2) var trail: texture_2d<f32>; // nearness to an edge, place along it
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, word: Word) -> Varyings {
@@ -203,5 +206,36 @@ fn fragment(in: Varyings) -> @location(0) vec4f {
         alpha *= (1.0 - 0.25 * min(broken / CRACK, 1.0)) * pow(max(1.0 - flown(broken) * 1.5, 0.0), 3.0);
     }
     let glow = clamp(in.halo.a * around * sung * (1.0 - gone) * (1.0 - min(broken * 4.0, 1.0)), 0.0, 1.0) * (1.0 - alpha);
+    if in.span.w >= 0.0 {
+        return traced(in, colour, alpha, glow);
+    }
     return vec4f(colour * alpha + in.halo.rgb * glow, alpha + glow);
+}
+
+// The outline, as far as it has been drawn, with the filling over it.
+fn traced(in: Varyings, colour: vec3f, alpha: f32, glow: f32) -> vec4f {
+    let drawn = min(in.span.w, 1.0);
+    let filled = max(in.span.w - 1.0, 0.0);
+    let near = textureSampleLevel(trail, smooth_sampler, in.at, 0.0).r;
+    let cells = vec2f(textureDimensions(trail));
+    let along = textureLoad(trail, vec2i(clamp(in.at * cells, vec2f(0.0), cells - 1.0)), 0).g;
+    let size = in.burn.w;
+    let away = (1.0 - near) * REACH * size; // in pixels
+    let line = clamp(max(0.015 * size, 0.7) + 0.5 - away, 0.0, 1.0) * f32(near > 0.0);
+
+    // The pen starts past nothing, and is off the paper once it is done.
+    let pen = drawn * 1.04 - 0.02;
+    let done = smoothstep(-0.012, 0.0, pen - along);
+    let writing = smoothstep(0.0, 0.05, drawn) * (1.0 - smoothstep(0.93, 1.0, drawn));
+    let light = exp(-max(pen - along, 0.0) * 14.0) * done * writing;
+    let solid = in.ink.a * (1.0 - in.burn.z);
+    let stroke = line * done * mix(0.85, 1.0, light) * solid * (1.0 - filled * filled * filled);
+    let spill = near * near * light * 0.5 * solid;
+
+    let inside = alpha * filled;
+    let full = max(inside, stroke);
+    let shine = max(glow * filled, spill) * (1.0 - full);
+    let ink = mix(colour, in.hot.rgb, light);
+    let around = select(in.halo.rgb, in.hot.rgb, spill > glow * filled);
+    return vec4f(ink * full + around * shine, full + shine);
 }
